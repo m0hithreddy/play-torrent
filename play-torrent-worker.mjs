@@ -7,6 +7,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -95,15 +96,85 @@ let completedFile = null;
 let waitingForSelection = false;
 let shuttingDown = false;
 let switchingFile = false;
+let ipcSocketPath = null;
+let pendingLaunchFn = null;
+let pendingSubTimer = null;
+let streamSessionId = 0;
+
+function cleanupIpcSocket() {
+  if (ipcSocketPath) {
+    try {
+      fs.unlinkSync(ipcSocketPath);
+    } catch {}
+    ipcSocketPath = null;
+  }
+}
+
+function clearPendingLaunch() {
+  if (pendingSubTimer) {
+    clearTimeout(pendingSubTimer);
+    pendingSubTimer = null;
+  }
+  pendingLaunchFn = null;
+}
+
+function injectSubtitleLive(sockPath, playerName, subPath, selectTrack = true) {
+  return new Promise((resolve) => {
+    if (!sockPath || !fs.existsSync(sockPath)) {
+      resolve(false);
+      return;
+    }
+    try {
+      const sock = net.createConnection(sockPath);
+      const timer = setTimeout(() => {
+        try {
+          sock.destroy();
+        } catch {}
+        resolve(false);
+      }, 2000);
+      sock.on("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+      sock.on("connect", () => {
+        if (playerName === "mpv") {
+          const payload = JSON.stringify({
+            command: ["sub-add", subPath, selectTrack ? "select" : "auto"],
+          });
+          sock.write(payload + "\n", () => {
+            clearTimeout(timer);
+            sock.end();
+            resolve(true);
+          });
+        } else {
+          // VLC unix RC interface
+          sock.write(`addsubtitle ${subPath}\n`, () => {
+            clearTimeout(timer);
+            setTimeout(() => {
+              try {
+                sock.end();
+              } catch {}
+              resolve(true);
+            }, 150);
+          });
+        }
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
 
 function stopPlaybackOnly() {
   switchingFile = true;
+  clearPendingLaunch();
   if (playerProc && !playerProc.killed) {
     try {
       playerProc.kill("SIGTERM");
     } catch {}
   }
   playerProc = null;
+  cleanupIpcSocket();
   if (server) {
     try {
       server.close();
@@ -118,10 +189,12 @@ function stopPlaybackOnly() {
 function shutdown(code = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearPendingLaunch();
   if (statsTimer) clearInterval(statsTimer);
   try {
     if (playerProc && !playerProc.killed) playerProc.kill("SIGTERM");
   } catch {}
+  cleanupIpcSocket();
   try {
     if (server) server.close();
   } catch {}
@@ -215,6 +288,7 @@ function downloadFileToDisk(file, timeoutMs = 4000) {
 
 async function startStreaming(torrent, file) {
   stopPlaybackOnly();
+  const mySession = ++streamSessionId;
 
   waitingForSelection = false;
   completedFile = null;
@@ -225,7 +299,7 @@ async function startStreaming(torrent, file) {
   }
 
   // Match sidecar subtitle files inside the torrent (skipped if user chose a manual subtitle)
-  const matchedSubs = subtitle ? [] : findMatchingSubtitles(torrent, file);
+  const matchedSubs = subtitle ? [] : findMatchingSubtitles(torrent, file).slice(0, 8);
   const selectedSet = new Set([file, ...matchedSubs]);
 
   // Select only the chosen video + its matched subtitles
@@ -235,122 +309,191 @@ async function startStreaming(torrent, file) {
   });
   activeFile = file;
 
-  let subPaths = [];
-  if (subtitle) {
-    subPaths = [subtitle];
-  } else if (matchedSubs.length > 0) {
-    emit({
-      event: "status",
-      message: `Loading ${matchedSubs.length} subtitle${matchedSubs.length === 1 ? "" : "s"}…`,
-    });
-    const results = await Promise.all(
-      matchedSubs.slice(0, 8).map((sf) => downloadFileToDisk(sf, 8000))
-    );
-    subPaths = results.filter(Boolean);
-    if (subPaths.length > 0) {
-      emit({
-        event: "subtitles",
-        files: subPaths.map((p) => path.basename(p)),
-      });
-    } else {
-      emit({
-        event: "status",
-        message: "Subtitle download timed out — playing without sidecar subtitles.",
-      });
-    }
-  }
+  let launched = false;
+  let injectedCount = 0;
+  const readySubPaths = [];
 
-  server = http.createServer((req, res) => {
-    const total = file.length;
-    const range = req.headers.range;
-    if (range) {
-      const m = /bytes=(\d*)-(\d*)/.exec(range);
-      const start = m && m[1] ? parseInt(m[1], 10) : 0;
-      const end = m && m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
-      if (start >= total || start > end) {
-        res.writeHead(416, { "Content-Range": `bytes */${total}` });
-        res.end();
+  const launchPlayer = (subPaths) => {
+    if (launched || mySession !== streamSessionId) return;
+    launched = true;
+    clearPendingLaunch();
+
+    server = http.createServer((req, res) => {
+      const total = file.length;
+      const range = req.headers.range;
+      if (range) {
+        const m = /bytes=(\d*)-(\d*)/.exec(range);
+        const start = m && m[1] ? parseInt(m[1], 10) : 0;
+        const end = m && m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+        if (start >= total || start > end) {
+          res.writeHead(416, { "Content-Range": `bytes */${total}` });
+          res.end();
+          return;
+        }
+        res.writeHead(206, {
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": end - start + 1,
+          "Content-Type": "application/octet-stream",
+        });
+        const stream = file.createReadStream({ start, end });
+        stream.on("error", () => {});
+        res.on("error", () => {});
+        stream.pipe(res);
+        req.on("close", () => stream.destroy());
+      } else {
+        res.writeHead(200, {
+          "Accept-Ranges": "bytes",
+          "Content-Length": total,
+          "Content-Type": "application/octet-stream",
+        });
+        const stream = file.createReadStream();
+        stream.on("error", () => {});
+        res.on("error", () => {});
+        stream.pipe(res);
+        req.on("close", () => stream.destroy());
+      }
+    });
+
+    const thisServer = server;
+    thisServer.listen(0, "127.0.0.1", () => {
+      if (mySession !== streamSessionId) {
+        try {
+          thisServer.close();
+        } catch {}
         return;
       }
-      res.writeHead(206, {
-        "Content-Range": `bytes ${start}-${end}/${total}`,
-        "Accept-Ranges": "bytes",
-        "Content-Length": end - start + 1,
-        "Content-Type": "application/octet-stream",
+      const { port } = thisServer.address();
+      const url = `http://127.0.0.1:${port}/${encodeURIComponent(file.name)}`;
+
+      cleanupIpcSocket();
+      ipcSocketPath = path.join(os.tmpdir(), `play-torrent-${player}-${process.pid}.sock`);
+
+      if (subPaths.length > 0 && !subtitle) {
+        emit({
+          event: "subtitles",
+          files: subPaths.map((p) => path.basename(p)),
+        });
+      }
+
+      emit({
+        event: "playing",
+        file: file.name,
+        player,
+        url,
       });
-      const stream = file.createReadStream({ start, end });
-      stream.on("error", () => {});
-      res.on("error", () => {});
-      stream.pipe(res);
-      req.on("close", () => stream.destroy());
-    } else {
-      res.writeHead(200, {
-        "Accept-Ranges": "bytes",
-        "Content-Length": total,
-        "Content-Type": "application/octet-stream",
+
+      let args;
+      if (player === "mpv") {
+        args = [
+          "--really-quiet",
+          "--loop=no",
+          `--input-ipc-server=${ipcSocketPath}`,
+        ];
+        for (const sp of subPaths) {
+          args.push(`--sub-file=${sp}`);
+        }
+        args.push(url);
+      } else {
+        args = [
+          "--play-and-exit",
+          "--quiet",
+          "--extraintf",
+          "rc",
+          "--rc-unix",
+          ipcSocketPath,
+        ];
+        if (subPaths.length > 0) {
+          args.push(`--sub-file=${subPaths[0]}`);
+          if (subPaths.length > 1) {
+            const extras = subPaths.slice(1).map((sp) => pathToFileURL(sp).href).join("#");
+            args.push(`--input-slave=${extras}`);
+          }
+        }
+        args.push(url);
+      }
+
+      const bin = player === "mpv" ? "mpv" : "vlc";
+      const proc = spawn(bin, args, { stdio: "ignore" });
+      playerProc = proc;
+      proc.on("error", (err) => {
+        emit({ event: "error", message: `Failed to launch ${bin}: ${err.message}` });
+        shutdown(1);
       });
-      const stream = file.createReadStream();
-      stream.on("error", () => {});
-      res.on("error", () => {});
-      stream.pipe(res);
-      req.on("close", () => stream.destroy());
-    }
+      proc.on("exit", () => {
+        if (switchingFile || playerProc !== proc) return;
+        cleanupIpcSocket();
+        emit({ event: "player_closed", player });
+        shutdown(0);
+      });
+    });
+  };
+
+  if (subtitle) {
+    launchPlayer([subtitle]);
+    return;
+  }
+
+  if (matchedSubs.length === 0) {
+    launchPlayer([]);
+    return;
+  }
+
+  // Sidecar subtitles found: fetch them in background with generous timeout (120s).
+  // After 8s, show manual "Launch without subtitles" button instead of auto-skipping.
+  emit({
+    event: "status",
+    message: `Loading ${matchedSubs.length} subtitle${matchedSubs.length === 1 ? "" : "s"}…`,
   });
 
-  const thisServer = server;
-  thisServer.listen(0, "127.0.0.1", () => {
-    const { port } = thisServer.address();
-    const url = `http://127.0.0.1:${port}/${encodeURIComponent(file.name)}`;
+  pendingLaunchFn = () => launchPlayer([]);
+  pendingSubTimer = setTimeout(() => {
+    if (!launched && mySession === streamSessionId) {
+      emit({
+        event: "subtitle_timeout",
+        count: matchedSubs.length,
+      });
+    }
+  }, 8000);
 
-    emit({
-      event: "playing",
-      file: file.name,
-      player,
-      url,
-    });
-
-    let args;
-    if (player === "mpv") {
-      args = ["--really-quiet", "--loop=no"];
-      for (const sp of subPaths) {
-        args.push(`--sub-file=${sp}`);
-      }
-      args.push(url);
-    } else {
-      args = ["--play-and-exit", "--quiet"];
-      if (subPaths.length > 0) {
-        args.push(`--sub-file=${subPaths[0]}`);
-        if (subPaths.length > 1) {
-          const extras = subPaths.slice(1).map((sp) => pathToFileURL(sp).href).join("#");
-          args.push(`--input-slave=${extras}`);
+  const subPromises = matchedSubs.map((sf, idx) =>
+    downloadFileToDisk(sf, 120000).then(async (subPath) => {
+      if (!subPath || mySession !== streamSessionId) return;
+      readySubPaths[idx] = subPath;
+      if (launched && ipcSocketPath) {
+        const selectNow = injectedCount === 0 && readySubPaths.filter(Boolean).length === 1;
+        const ok = await injectSubtitleLive(ipcSocketPath, player, subPath, selectNow);
+        if (ok) {
+          injectedCount += 1;
+          emit({
+            event: "subtitle_added_live",
+            file: path.basename(subPath),
+            player,
+          });
         }
       }
-      args.push(url);
-    }
+    })
+  );
 
-    const bin = player === "mpv" ? "mpv" : "vlc";
-    const proc = spawn(bin, args, { stdio: "ignore" });
-    playerProc = proc;
-    proc.on("error", (err) => {
-      emit({ event: "error", message: `Failed to launch ${bin}: ${err.message}` });
-      shutdown(1);
-    });
-    proc.on("exit", () => {
-      if (switchingFile || playerProc !== proc) return;
-      emit({ event: "player_closed", player });
-      shutdown(0);
-    });
+  Promise.all(subPromises).then(() => {
+    if (!launched && mySession === streamSessionId) {
+      launchPlayer(readySubPaths.filter(Boolean));
+    }
   });
 }
 
-// Listen for selection commands from the GTK app
+// Listen for selection / launch commands from the GTK app
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const trimmed = line.trim();
-  if (!trimmed || !activeTorrent) return;
+  if (!trimmed) return;
   try {
     const cmd = JSON.parse(trimmed);
-    if (typeof cmd.select === "number") {
+    if (cmd.launch_now && pendingLaunchFn) {
+      pendingLaunchFn();
+      return;
+    }
+    if (typeof cmd.select === "number" && activeTorrent) {
       const file = activeTorrent.files[cmd.select];
       if (file) {
         startStreaming(activeTorrent, file);

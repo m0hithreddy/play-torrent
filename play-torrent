@@ -305,12 +305,22 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.add_css_class("status-card")
 
+        status_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.status_label = Gtk.Label(label="Idle", xalign=0)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
         self.status_label.set_single_line_mode(True)
+        self.status_label.set_hexpand(True)
         self.status_label.add_css_class("status-text")
         self.status_label.add_css_class("status-idle")
-        card.append(self.status_label)
+        status_header.append(self.status_label)
+
+        self.launch_no_sub_btn = Gtk.Button(label="Launch without subtitles")
+        self.launch_no_sub_btn.add_css_class("secondary-btn")
+        self.launch_no_sub_btn.set_visible(False)
+        self.launch_no_sub_btn.connect("clicked", self._on_launch_without_subs)
+        status_header.append(self.launch_no_sub_btn)
+
+        card.append(status_header)
 
         self.progress_bar = Gtk.ProgressBar()
         self.progress_bar.set_fraction(0.0)
@@ -725,10 +735,24 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         if idx is not None:
             self._send_select(idx)
 
+    def _on_launch_without_subs(self, *_args):
+        proc = self.proc
+        if proc is None or proc.stdin is None:
+            return
+        self.launch_no_sub_btn.set_visible(False)
+        try:
+            proc.stdin.write(json.dumps({"launch_now": True}) + "\n")
+            proc.stdin.flush()
+            self._set_status("Launching player (subtitles will attach when ready)…", "status-active")
+            self._append_log("Launching without subtitles — still downloading in background.")
+        except Exception as exc:
+            self._set_status(f"Error: {exc}", "status-error")
+
     def _send_select(self, index: int):
         proc = self.proc
         if proc is None or proc.stdin is None:
             return
+        self.launch_no_sub_btn.set_visible(False)
         try:
             proc.stdin.write(json.dumps({"select": int(index)}) + "\n")
             proc.stdin.flush()
@@ -833,6 +857,16 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._populate_file_tree(files)
             self._set_status(f"Found {len(files)} videos — choose one below (paused)", "status-active")
             self._append_log(f"Multiple videos detected ({len(files)}). Swarm paused until selection.")
+        elif kind == "subtitle_timeout":
+            count = int(evt.get("count", 1))
+            label = "subtitle" if count == 1 else "subtitles"
+            self.launch_no_sub_btn.set_visible(True)
+            self._set_status(f"Waiting for {count} {label}…", "status-active")
+            self._append_log(f"Subtitle fetch taking long ({count} {label}) — you can launch now and it will attach live.")
+        elif kind == "subtitle_added_live":
+            fname = evt.get("file", "")
+            player = evt.get("player", "vlc").upper()
+            self._append_log(f"Subtitle arrived — added live to {player}: {fname}")
         elif kind == "subtitles":
             names = evt.get("files", [])
             if names:
@@ -840,6 +874,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 extra = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
                 self._append_log(f"Loaded subtitles (default: {names[0]}): {preview}{extra}")
         elif kind == "playing":
+            self.launch_no_sub_btn.set_visible(False)
             player = evt.get("player", "vlc").upper()
             fname = evt.get("file", "")
             self._set_status(f"Playing in {player}: {fname}", "status-active")
@@ -885,6 +920,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             return
         self.proc = None
         self._set_running_ui(False)
+        self.launch_no_sub_btn.set_visible(False)
         if code in (0, -signal.SIGTERM, -signal.SIGINT, 143, 130):
             if "Error:" not in self.status_label.get_text():
                 self._set_status("Stopped.", "status-idle")
@@ -911,6 +947,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         except Exception:
             proc.terminate()
         self._set_running_ui(False)
+        self.launch_no_sub_btn.set_visible(False)
         self.down_pill.set_text("↓ 0 B/s")
         self.up_pill.set_text("↑ 0 B/s")
         self.peers_pill.set_text("0 peers")
