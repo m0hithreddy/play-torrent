@@ -377,6 +377,10 @@ function emitQueueState(torrent) {
     playingIndex,
     activeIndex: activeDownloadIndex,
     queue: [...downloadQueue],
+    queueMeta: downloadQueue.map((idx) => {
+      const f = torrent.files[idx];
+      return { index: idx, name: f ? f.name : `#${idx}`, length: f ? f.length : 0 };
+    }),
     completed: [...completedIndices],
     interacted: [...interactedIndices],
     paused: pausedByUser,
@@ -776,6 +780,29 @@ rl.on("line", (line) => {
     }
     if (cmd.stop_all) {
       stopAllPreserveQueue(activeTorrent);
+      return;
+    }
+    if (cmd.queue_clear && activeTorrent) {
+      downloadQueue = [];
+      emit({ event: "status", message: "Download queue cleared." });
+      reconcileScheduler(activeTorrent);
+      return;
+    }
+    if (typeof cmd.queue_remove === "number" && activeTorrent) {
+      const idx = cmd.queue_remove;
+      downloadQueue = downloadQueue.filter((i) => i !== idx);
+      reconcileScheduler(activeTorrent);
+      return;
+    }
+    if (typeof cmd.queue_move === "number" && typeof cmd.dir === "number" && activeTorrent) {
+      const pos = downloadQueue.indexOf(cmd.queue_move);
+      const nextPos = pos + (cmd.dir < 0 ? -1 : 1);
+      if (pos !== -1 && nextPos >= 0 && nextPos < downloadQueue.length) {
+        const tmp = downloadQueue[nextPos];
+        downloadQueue[nextPos] = downloadQueue[pos];
+        downloadQueue[pos] = tmp;
+        reconcileScheduler(activeTorrent);
+      }
       return;
     }
     if (typeof cmd.select === "number" && activeTorrent) {

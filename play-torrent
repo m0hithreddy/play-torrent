@@ -131,6 +131,48 @@ window {
 .swatch-blue { background-color: #2563eb; border-radius: 999px; min-width: 11px; min-height: 11px; }
 .swatch-amber { background-color: #f59e0b; border-radius: 3px; min-width: 11px; min-height: 11px; }
 .swatch-green { background-color: #16a34a; border-radius: 999px; min-width: 11px; min-height: 11px; }
+.queue-row {
+    padding: 4px 8px;
+    border-radius: 6px;
+}
+.queue-row:hover {
+    background-color: #f8fafc;
+}
+.queue-pos {
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 700;
+    color: #2563eb;
+    min-width: 24px;
+}
+.queue-name {
+    font-size: 12px;
+    color: #1e293b;
+}
+.queue-size {
+    font-family: monospace;
+    font-size: 11px;
+    color: #64748b;
+}
+.queue-icon-btn {
+    background: transparent;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 1px 5px;
+    min-width: 24px;
+    min-height: 22px;
+    font-size: 11px;
+    color: #475569;
+}
+.queue-icon-btn:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+.queue-rm-btn:hover {
+    background: #fee2e2;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
 .stat-pill {
     font-family: monospace;
     font-size: 11px;
@@ -530,6 +572,46 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.bottom_split.append(self.tree_box)
         self.bottom_split.append(self.inspect_col)
 
+        # Collapsible Queue manager (hidden when queue is empty)
+        self._queue_expander = Gtk.Expander(label="Queue (0)")
+        self._queue_expander.set_expanded(True)
+        self._queue_expander.set_visible(False)
+
+        queue_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        queue_card.add_css_class("log-scroll")
+        queue_card.set_margin_top(6)
+
+        q_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        q_header.set_margin_top(6)
+        q_header.set_margin_start(8)
+        q_header.set_margin_end(8)
+        q_hint = Gtk.Label(label="Downloads run sequentially (top to bottom)", xalign=0)
+        q_hint.add_css_class("drop-subtitle")
+        q_hint.set_hexpand(True)
+        q_clear_btn = Gtk.Button(label="Clear")
+        q_clear_btn.add_css_class("queue-icon-btn")
+        q_clear_btn.add_css_class("queue-rm-btn")
+        q_clear_btn.connect("clicked", lambda *_: self._send_worker_cmd({"queue_clear": True}))
+        q_header.append(q_hint)
+        q_header.append(q_clear_btn)
+        queue_card.append(q_header)
+
+        q_scroll = Gtk.ScrolledWindow()
+        q_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        q_scroll.set_size_request(-1, 90)
+        self._queue_scroll = q_scroll
+
+        self._queue_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self._queue_list_box.set_margin_bottom(6)
+        self._queue_list_box.set_margin_start(4)
+        self._queue_list_box.set_margin_end(4)
+        q_scroll.set_child(self._queue_list_box)
+        queue_card.append(q_scroll)
+
+        self._queue_expander.set_child(queue_card)
+        self.inspect_col.append(self._queue_expander)
+        self._last_queue_signature = None
+
         # Collapsible timestamped event log (minimal by default, zero flicker)
         expander = Gtk.Expander(label="Log")
         expander.set_expanded(False)
@@ -592,6 +674,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.connect("notify::maximized", lambda *_: self._apply_responsive_layout())
         self._log_expander.connect("notify::expanded", lambda *_: self._sync_expander_vexpand())
         self.peers_expander.connect("notify::expanded", lambda *_: self._sync_expander_vexpand())
+        self._queue_expander.connect("notify::expanded", lambda *_: self._sync_expander_vexpand())
         GLib.timeout_add(250, self._poll_responsive_layout)
 
     def _sync_expander_vexpand(self):
@@ -910,6 +993,79 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 badge = ""
             self.tree_store.set_value(it, 5, badge)
 
+        # Update Queue (N) manager rows only when queue order changes
+        queue_meta = state.get("queueMeta") or []
+        sig = tuple((m.get("index"), m.get("name")) for m in queue_meta)
+        if sig != self._last_queue_signature:
+            self._last_queue_signature = sig
+            self._rebuild_queue_panel(queue_meta)
+
+    def _rebuild_queue_panel(self, queue_meta: list):
+        child = self._queue_list_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._queue_list_box.remove(child)
+            child = nxt
+
+        count = len(queue_meta)
+        self._queue_expander.set_label(f"Queue ({count})")
+        self._queue_expander.set_visible(count > 0)
+
+        for pos, item in enumerate(queue_meta):
+            idx = int(item.get("index", -1))
+            name = item.get("name", f"#{idx}")
+            size = fmt_bytes(item.get("length", 0))
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.add_css_class("queue-row")
+
+            pos_lbl = Gtk.Label(label=f"#{pos + 1}", xalign=0)
+            pos_lbl.add_css_class("queue-pos")
+
+            name_lbl = Gtk.Label(label=name, xalign=0)
+            name_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            name_lbl.set_hexpand(True)
+            name_lbl.add_css_class("queue-name")
+
+            size_lbl = Gtk.Label(label=size, xalign=1)
+            size_lbl.add_css_class("queue-size")
+
+            up_btn = Gtk.Button(label="▲")
+            up_btn.add_css_class("queue-icon-btn")
+            up_btn.set_tooltip_text("Move up")
+            up_btn.set_sensitive(pos > 0)
+            up_btn.connect("clicked", lambda _b, i=idx: self._send_worker_cmd({"queue_move": i, "dir": -1}))
+
+            dn_btn = Gtk.Button(label="▼")
+            dn_btn.add_css_class("queue-icon-btn")
+            dn_btn.set_tooltip_text("Move down")
+            dn_btn.set_sensitive(pos < count - 1)
+            dn_btn.connect("clicked", lambda _b, i=idx: self._send_worker_cmd({"queue_move": i, "dir": 1}))
+
+            rm_btn = Gtk.Button(label="✕")
+            rm_btn.add_css_class("queue-icon-btn")
+            rm_btn.add_css_class("queue-rm-btn")
+            rm_btn.set_tooltip_text("Remove from queue")
+            rm_btn.connect("clicked", lambda _b, i=idx: self._send_worker_cmd({"queue_remove": i}))
+
+            row.append(pos_lbl)
+            row.append(name_lbl)
+            row.append(size_lbl)
+            row.append(up_btn)
+            row.append(dn_btn)
+            row.append(rm_btn)
+            self._queue_list_box.append(row)
+
+    def _send_worker_cmd(self, payload: dict):
+        proc = self.proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(json.dumps(payload) + "\n")
+            proc.stdin.flush()
+        except Exception as exc:
+            self._append_log(f"Command failed: {exc}")
+
     def _get_selected_file_index(self):
         model, it = self.tree_view.get_selection().get_selected()
         if it is None:
@@ -1207,6 +1363,8 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self.tree_box.set_visible(False)
             self.tree_store.clear()
             self._file_row_refs = {}
+            self._last_queue_signature = None
+            self._rebuild_queue_panel([])
             self._apply_responsive_layout()
             self._reset_stats()
             self._clear_log()
