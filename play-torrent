@@ -1219,7 +1219,10 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self._reset_stats()
         self._set_running_ui(True)
         self._set_status("Fetching torrent metadata…", "status-active")
-        self._append_log(f"Starting stream in {player.upper()}" + (f" (up limit: {up_limit} kB/s)" if up_limit else ""))
+        self._append_log(
+            f"Loading torrent (player: {player.upper()}"
+            + (f", up limit: {up_limit} kB/s)" if up_limit else ")")
+        )
 
         threading.Thread(target=self._watch_worker, args=(self.proc,), daemon=True).start()
 
