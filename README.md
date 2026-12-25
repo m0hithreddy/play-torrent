@@ -21,10 +21,9 @@ A lightweight native GTK 4 desktop app for streaming torrents and magnet links d
 - `play-torrent-worker.mjs` — WebTorrent Node worker emitting JSON events on stdout
 - `play-torrent.desktop` — GNOME launcher entry and MIME handler
 - `play-torrent.svg` — Application icon
-- `install.sh` — Installs into `~/.local/` via symlinks (default) or `--copy`
+- `install.sh` — Copies files into `~/.local/` and refreshes the desktop database
 
 ## Install
 ```bash
-./install.sh          # symlink mode (live edits apply immediately)
-./install.sh --copy   # copy mode (standalone files in ~/.local/)
+./install.sh
 ```
