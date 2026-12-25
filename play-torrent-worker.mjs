@@ -717,9 +717,14 @@ function enqueueDownload(torrent, index) {
     emitQueueState(torrent);
     return;
   }
-  // Ignore if already playing right now or already queued
+  // If already queued while paused by Stop, resume the queue immediately
   if (playingIndex === index || downloadQueue.includes(index)) {
-    emitQueueState(torrent);
+    if (pausedByUser) {
+      pausedByUser = false;
+      reconcileScheduler(torrent);
+    } else {
+      emitQueueState(torrent);
+    }
     return;
   }
 
