@@ -350,6 +350,14 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.progress_bar.set_content_height(10)
         self.progress_bar.set_hexpand(True)
         self.progress_bar.set_draw_func(self._draw_piece_map)
+        self.progress_bar.set_tooltip_text(
+            "Piece map legend:\n"
+            "• Grey — Not downloaded yet\n"
+            "• Light blue — Partially downloaded\n"
+            "• Blue — Fully downloaded\n"
+            "• Amber — Current seek / stream position\n"
+            "• Green — Download complete (100%)"
+        )
         card.append(self.progress_bar)
 
         stats_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
