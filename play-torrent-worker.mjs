@@ -5,6 +5,7 @@
  * - For multi-video torrents, waits for {"select": <index>} on stdin.
  */
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -97,9 +98,59 @@ let waitingForSelection = false;
 let shuttingDown = false;
 let switchingFile = false;
 let ipcSocketPath = null;
+let vlcHttpPort = null;
+let vlcHttpPassword = null;
 let pendingLaunchFn = null;
 let pendingSubTimer = null;
 let streamSessionId = 0;
+
+function pickFreePort() {
+  return new Promise((resolve, reject) => {
+    const tmp = net.createServer();
+    tmp.listen(0, "127.0.0.1", () => {
+      const { port } = tmp.address();
+      tmp.close(() => resolve(port));
+    });
+    tmp.on("error", reject);
+  });
+}
+
+function injectVlcSubtitleHttp(port, password, subPath) {
+  return new Promise((resolve) => {
+    if (!port || !password) {
+      resolve(false);
+      return;
+    }
+    try {
+      const val = encodeURIComponent(pathToFileURL(subPath).href);
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: `/requests/status.xml?command=addsubtitle&val=${val}`,
+          auth: `:${password}`,
+          timeout: 3000,
+        },
+        (res) => {
+          let body = "";
+          res.on("data", (c) => (body += c));
+          res.on("end", () => {
+            const ok = res.statusCode === 200 && !/Error loading/i.test(body);
+            resolve(ok);
+          });
+        }
+      );
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.end();
+    } catch {
+      resolve(false);
+    }
+  });
+}
 
 function cleanupIpcSocket() {
   if (ipcSocketPath) {
@@ -174,6 +225,8 @@ function stopPlaybackOnly() {
     } catch {}
   }
   playerProc = null;
+  vlcHttpPort = null;
+  vlcHttpPassword = null;
   cleanupIpcSocket();
   if (server) {
     try {
@@ -356,7 +409,7 @@ async function startStreaming(torrent, file) {
     });
 
     const thisServer = server;
-    thisServer.listen(0, "127.0.0.1", () => {
+    thisServer.listen(0, "127.0.0.1", async () => {
       if (mySession !== streamSessionId) {
         try {
           thisServer.close();
@@ -368,6 +421,18 @@ async function startStreaming(torrent, file) {
 
       cleanupIpcSocket();
       ipcSocketPath = path.join(os.tmpdir(), `play-torrent-${player}-${process.pid}.sock`);
+
+      vlcHttpPort = null;
+      vlcHttpPassword = null;
+      if (player === "vlc") {
+        try {
+          vlcHttpPort = await pickFreePort();
+          vlcHttpPassword = crypto.randomBytes(12).toString("hex");
+        } catch {
+          vlcHttpPort = null;
+          vlcHttpPassword = null;
+        }
+      }
 
       if (subPaths.length > 0 && !subtitle) {
         emit({
@@ -396,6 +461,18 @@ async function startStreaming(torrent, file) {
         args.push(url);
       } else {
         args = ["--play-and-exit", "--quiet"];
+        if (vlcHttpPort && vlcHttpPassword) {
+          args.push(
+            "--extraintf",
+            "http",
+            "--http-host",
+            "127.0.0.1",
+            "--http-port",
+            String(vlcHttpPort),
+            "--http-password",
+            vlcHttpPassword
+          );
+        }
         if (subPaths.length > 0) {
           args.push(`--sub-file=${subPaths[0]}`);
           if (subPaths.length > 1) {
@@ -454,21 +531,24 @@ async function startStreaming(torrent, file) {
       if (!subPath || mySession !== streamSessionId) return;
       readySubPaths[idx] = subPath;
       if (launched) {
+        let ok = false;
         if (player === "mpv" && ipcSocketPath) {
           const selectNow = injectedCount === 0 && readySubPaths.filter(Boolean).length === 1;
-          const ok = await injectSubtitleLive(ipcSocketPath, player, subPath, selectNow);
-          if (ok) {
-            injectedCount += 1;
-            emit({
-              event: "subtitle_added_live",
-              file: path.basename(subPath),
-              player,
-            });
-          }
+          ok = await injectSubtitleLive(ipcSocketPath, player, subPath, selectNow);
+        } else if (player === "vlc" && vlcHttpPort && vlcHttpPassword) {
+          ok = await injectVlcSubtitleHttp(vlcHttpPort, vlcHttpPassword, subPath);
+        }
+        if (ok) {
+          injectedCount += 1;
+          emit({
+            event: "subtitle_added_live",
+            file: path.basename(subPath),
+            player,
+          });
         } else {
           emit({
             event: "status",
-            message: `Subtitle ready: ${subPath} (VLC: Subtitle → Add Subtitle File…)`,
+            message: `Subtitle ready: ${subPath} (add manually if player didn't pick it up)`,
           });
         }
       }
