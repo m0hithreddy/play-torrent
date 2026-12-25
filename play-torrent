@@ -397,8 +397,9 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         tree_scroll.set_size_request(-1, 150)
         tree_scroll.add_css_class("tree-card")
 
-        # columns: name, size, file_index (-1 for folders), is_file, icon_name
-        self.tree_store = Gtk.TreeStore(str, str, int, bool, str)
+        # columns: name, size, file_index (-1 for folders), is_file, icon_name, status
+        self.tree_store = Gtk.TreeStore(str, str, int, bool, str, str)
+        self._file_row_refs = {}
         self.tree_view = Gtk.TreeView(model=self.tree_store)
         self.tree_view.set_headers_visible(False)
         self.tree_view.add_css_class("tree-view")
@@ -415,11 +416,21 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         col_name.set_expand(True)
         self.tree_view.append_column(col_name)
 
+        col_status = Gtk.TreeViewColumn("Status")
+        cell_status = Gtk.CellRendererText()
+        cell_status.set_property("xalign", 1.0)
+        cell_status.set_property("foreground", "#2563eb")
+        col_status.pack_start(cell_status, False)
+        col_status.add_attribute(cell_status, "text", 5)
+        col_status.set_min_width(110)
+        self.tree_view.append_column(col_status)
+
         col_size = Gtk.TreeViewColumn("Size")
         cell_size = Gtk.CellRendererText()
         cell_size.set_property("xalign", 1.0)
         col_size.pack_start(cell_size, False)
         col_size.add_attribute(cell_size, "text", 1)
+        col_size.set_min_width(72)
         self.tree_view.append_column(col_size)
 
         sel = self.tree_view.get_selection()
@@ -742,6 +753,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
     def _populate_file_tree(self, files: list):
         self.tree_store.clear()
+        self._file_row_refs = {}
         folder_iters = {}
         sorted_files = sorted(files, key=lambda f: f.get("path", "").lower())
 
@@ -755,25 +767,59 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 key = "/".join(parts[: i + 1])
                 if key not in folder_iters:
                     folder_iters[key] = self.tree_store.append(
-                        parent, [part, "", -1, False, "folder-symbolic"]
+                        parent, [part, "", -1, False, "folder-symbolic", ""]
                     )
                 parent = folder_iters[key]
-            self.tree_store.append(
+            fidx = int(entry.get("index", -1))
+            it = self.tree_store.append(
                 parent,
                 [
                     parts[-1],
                     fmt_bytes(entry.get("length", 0)),
-                    int(entry.get("index", -1)),
+                    fidx,
                     True,
                     "video-x-generic-symbolic",
+                    "",
                 ],
             )
+            if fidx >= 0:
+                self._file_row_refs[fidx] = it
 
         self.tree_view.expand_all()
         self.play_sel_btn.set_sensitive(False)
         self.download_sel_btn.set_sensitive(False)
         self.tree_box.set_visible(True)
         self._apply_responsive_layout()
+
+    def _update_queue_badges(self, state: dict):
+        playing_idx = state.get("playingIndex")
+        active_idx = state.get("activeIndex")
+        queue = state.get("queue") or []
+        completed = set(state.get("completed") or [])
+        paused = bool(state.get("paused"))
+        prog_map = state.get("fileProgress") or {}
+
+        queue_pos = {idx: pos + 1 for pos, idx in enumerate(queue)}
+
+        for fidx, it in self._file_row_refs.items():
+            pct = float(prog_map.get(str(fidx), prog_map.get(fidx, 0.0))) * 100.0
+            if fidx == playing_idx:
+                if fidx in completed:
+                    badge = "Playing"
+                else:
+                    badge = f"Playing {pct:.0f}%"
+            elif fidx in completed:
+                badge = "Downloaded"
+            elif fidx == active_idx and not paused:
+                badge = f"Downloading {pct:.0f}%"
+            elif fidx in queue_pos:
+                pos = queue_pos[fidx]
+                badge = f"Paused #{pos}" if paused else f"Queued #{pos}"
+            elif pct > 0.1:
+                badge = f"Paused {pct:.0f}%"
+            else:
+                badge = ""
+            self.tree_store.set_value(it, 5, badge)
 
     def _get_selected_file_index(self):
         model, it = self.tree_view.get_selection().get_selected()
@@ -953,6 +999,16 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 preview = ", ".join(names[:3])
                 extra = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
                 self._append_log(f"Loaded subtitles (default: {names[0]}): {preview}{extra}")
+        elif kind == "queue_state":
+            self._update_queue_badges(evt)
+        elif kind == "queued":
+            fname = evt.get("file", "")
+            pos = evt.get("position", 1)
+            self._append_log(f"Queued (#{pos}): {fname}")
+        elif kind == "all_paused":
+            self._clear_live_stats()
+            self._set_status("Paused — queue preserved.", "status-idle")
+            self._append_log("Stopped playback & paused swarm (queue preserved).")
         elif kind == "downloading":
             self.launch_no_sub_btn.set_visible(False)
             fname = evt.get("file", "")
@@ -1002,8 +1058,8 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self.progress_bar.queue_draw()
             self.down_pill.set_text("↓ 0 B/s")
             self.up_pill.set_text("↑ 0 B/s")
-            self._set_status(f"Downloaded: {evt.get('name', '')} (swarm paused)", "status-done")
-            self._append_log("Download complete — swarm paused, playback continues locally.")
+            self._set_status(f"Downloaded: {evt.get('name', '')}", "status-done")
+            self._append_log(f"Download complete: {evt.get('name', '')}")
         elif kind == "player_closed":
             self._append_log(f"{evt.get('player', 'Player').upper()} closed.")
         elif kind == "stopped":
@@ -1038,6 +1094,16 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         proc = self.proc
         if proc is None:
             return
+        if not clear_ui and proc.stdin is not None:
+            # Soft stop: abort playback & pause swarm while preserving the download queue and tree
+            try:
+                proc.stdin.write(json.dumps({"stop_all": True}) + "\n")
+                proc.stdin.flush()
+                self.launch_no_sub_btn.set_visible(False)
+                self._clear_live_stats()
+                return
+            except Exception:
+                pass
         self.proc = None
         self._active_target = ""
         try:
@@ -1052,6 +1118,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         if clear_ui:
             self.tree_box.set_visible(False)
             self.tree_store.clear()
+            self._file_row_refs = {}
             self._apply_responsive_layout()
             self._reset_stats()
             self._clear_log()
@@ -1060,7 +1127,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._append_log("Stream stopped.")
 
     def _on_close(self, *_args):
-        self._stop_stream()
+        self._stop_stream(clear_ui=True)
         return False
 
 
