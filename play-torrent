@@ -322,8 +322,15 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         card.append(status_header)
 
-        self.progress_bar = Gtk.ProgressBar()
-        self.progress_bar.set_fraction(0.0)
+        self._piece_map = []
+        self._progress_frac = 0.0
+        self._seek_pos = None
+        self._progress_done = False
+
+        self.progress_bar = Gtk.DrawingArea()
+        self.progress_bar.set_content_height(10)
+        self.progress_bar.set_hexpand(True)
+        self.progress_bar.set_draw_func(self._draw_piece_map)
         card.append(self.progress_bar)
 
         stats_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -665,6 +672,54 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         if adj:
             adj.set_value(adj.get_upper() - adj.get_page_size())
 
+    def _draw_piece_map(self, _area, cr, width, height):
+        if width <= 0 or height <= 0:
+            return
+        r = min(height / 2.0, 5.0)
+        # Rounded pill clip path
+        cr.new_sub_path()
+        cr.arc(width - r, r, r, -1.5707963, 0)
+        cr.arc(width - r, height - r, r, 0, 1.5707963)
+        cr.arc(r, height - r, r, 1.5707963, 3.1415927)
+        cr.arc(r, r, r, 3.1415927, 4.7123890)
+        cr.close_path()
+        cr.clip()
+
+        # Background trough (#e2e8f0)
+        cr.set_source_rgb(0.886, 0.910, 0.941)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+
+        # Downloaded chunk color: green when complete, blue while downloading
+        if self._progress_done:
+            br, bg, bb = 0.086, 0.639, 0.290  # #16a34a
+        else:
+            br, bg, bb = 0.145, 0.388, 0.922  # #2563eb
+
+        if self._piece_map:
+            n = len(self._piece_map)
+            seg_w = width / n
+            for i, frac in enumerate(self._piece_map):
+                if frac <= 0:
+                    continue
+                alpha = 1.0 if frac >= 0.99 else max(0.28, float(frac))
+                cr.set_source_rgba(br, bg, bb, alpha)
+                x = i * seg_w
+                # Add +0.5px overlap to avoid hairline seams between adjacent filled buckets
+                cr.rectangle(x, 0, seg_w + 0.5, height)
+                cr.fill()
+        elif self._progress_frac > 0:
+            cr.set_source_rgb(br, bg, bb)
+            cr.rectangle(0, 0, width * self._progress_frac, height)
+            cr.fill()
+
+        # Seek/stream position marker (#f59e0b amber)
+        if self._seek_pos is not None and not self._progress_done:
+            sx = max(0.0, min(width - 3.0, self._seek_pos * width - 1.5))
+            cr.set_source_rgb(0.961, 0.620, 0.043)
+            cr.rectangle(sx, 0, 3.0, height)
+            cr.fill()
+
     def _clear_live_stats(self):
         self.down_pill.set_text("↓ 0 B/s")
         self.up_pill.set_text("↑ 0 B/s")
@@ -673,7 +728,11 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.peers_buffer.set_text("No active peers.")
 
     def _reset_stats(self):
-        self.progress_bar.set_fraction(0.0)
+        self._piece_map = []
+        self._progress_frac = 0.0
+        self._seek_pos = None
+        self._progress_done = False
+        self.progress_bar.queue_draw()
         self.size_pill.set_text("0%")
         self._clear_live_stats()
 
@@ -909,7 +968,14 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._append_log(f"Streaming to {player}: {fname}")
         elif kind == "stats":
             prog = max(0.0, min(1.0, float(evt.get("progress", 0.0))))
-            self.progress_bar.set_fraction(prog)
+            self._progress_frac = prog
+            pmap = evt.get("pieceMap")
+            if isinstance(pmap, list):
+                self._piece_map = pmap
+            self._seek_pos = evt.get("seekPos")
+            if prog >= 1.0:
+                self._progress_done = True
+            self.progress_bar.queue_draw()
             self.down_pill.set_text(f"↓ {fmt_bytes(evt.get('down', 0))}/s")
             self.up_pill.set_text(f"↑ {fmt_bytes(evt.get('up', 0))}/s")
             peers = int(evt.get("peers", 0))
@@ -929,7 +995,11 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                     "\n".join(lines) if lines else "No active peers."
                 )
         elif kind == "done":
-            self.progress_bar.set_fraction(1.0)
+            self._progress_frac = 1.0
+            self._piece_map = [1]
+            self._seek_pos = None
+            self._progress_done = True
+            self.progress_bar.queue_draw()
             self.down_pill.set_text("↓ 0 B/s")
             self.up_pill.set_text("↑ 0 B/s")
             self._set_status(f"Downloaded: {evt.get('name', '')} (swarm paused)", "status-done")

@@ -105,9 +105,35 @@ let switchingFile = false;
 let ipcSocketPath = null;
 let vlcHttpPort = null;
 let vlcHttpPassword = null;
+let lastSeekRatio = null;
 let pendingLaunchFn = null;
 let pendingSubTimer = null;
 let streamSessionId = 0;
+
+function computePieceMap(torrent, file, buckets = 160) {
+  if (!torrent || !file || !torrent.bitfield || !torrent.pieceLength || !file.length) {
+    return null;
+  }
+  const bf = torrent.bitfield;
+  const pieceLen = torrent.pieceLength;
+  const startPiece = Math.floor((file.offset || 0) / pieceLen);
+  const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / pieceLen);
+  const totalPieces = Math.max(1, endPiece - startPiece + 1);
+  const count = Math.min(buckets, totalPieces);
+  const out = new Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const p0 = startPiece + Math.floor((i * totalPieces) / count);
+    const p1 = startPiece + Math.floor(((i + 1) * totalPieces) / count);
+    const end = Math.max(p0 + 1, p1);
+    let have = 0;
+    for (let p = p0; p < end; p++) {
+      if (bf.get(p)) have++;
+    }
+    out[i] = Math.round((have / (end - p0)) * 100) / 100;
+  }
+  return out;
+}
 
 function pickFreePort() {
   return new Promise((resolve, reject) => {
@@ -350,6 +376,7 @@ async function startStreaming(torrent, file, shouldPlay = true) {
 
   waitingForSelection = false;
   completedFile = null;
+  lastSeekRatio = shouldPlay ? 0.0 : null;
 
   // Resume swarm if previously paused (waiting for selection or previous file finished)
   if (torrent.paused && typeof torrent.resume === "function") {
@@ -404,6 +431,9 @@ async function startStreaming(torrent, file, shouldPlay = true) {
         const m = /bytes=(\d*)-(\d*)/.exec(range);
         const start = m && m[1] ? parseInt(m[1], 10) : 0;
         const end = m && m[2] ? Math.min(parseInt(m[2], 10), total - 1) : total - 1;
+        if (total > 0) {
+          lastSeekRatio = Math.max(0, Math.min(1, start / total));
+        }
         if (start >= total || start > end) {
           res.writeHead(416, { "Content-Range": `bytes */${total}` });
           res.end();
@@ -664,9 +694,14 @@ client.add(target, { path: outDir }, (torrent) => {
           up: typeof w.uploadSpeed === "function" ? w.uploadSpeed() : 0,
         }));
 
+    const isComplete = Boolean(completedFile && completedFile === targetFile);
+    const pieceMap = isComplete
+      ? [1]
+      : computePieceMap(torrent, targetFile, 160);
+
     emit({
       event: "stats",
-      progress: completedFile && completedFile === targetFile ? 1 : progress,
+      progress: isComplete ? 1 : progress,
       down: pausedNow ? 0 : torrent.downloadSpeed,
       up: pausedNow ? 0 : torrent.uploadSpeed,
       peers: pausedNow ? 0 : torrent.numPeers,
@@ -674,6 +709,8 @@ client.add(target, { path: outDir }, (torrent) => {
       total,
       wireCount: pausedNow ? 0 : (torrent.wires || []).length,
       peerList: peersList,
+      pieceMap,
+      seekPos: isComplete ? null : lastSeekRatio,
     });
   }, 1000);
 
