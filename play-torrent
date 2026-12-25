@@ -796,6 +796,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         active_idx = state.get("activeIndex")
         queue = state.get("queue") or []
         completed = set(state.get("completed") or [])
+        interacted = set(state.get("interacted") or [])
         paused = bool(state.get("paused"))
         prog_map = state.get("fileProgress") or {}
 
@@ -815,7 +816,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             elif fidx in queue_pos:
                 pos = queue_pos[fidx]
                 badge = f"Paused #{pos}" if paused else f"Queued #{pos}"
-            elif pct > 0.1:
+            elif fidx in interacted and pct >= 1.0:
                 badge = f"Paused {pct:.0f}%"
             else:
                 badge = ""

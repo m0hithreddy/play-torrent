@@ -106,6 +106,7 @@ let playingIndex = null;
 let activeDownloadIndex = null;
 let downloadQueue = []; // FIFO array of file indices
 let completedIndices = new Set();
+let interactedIndices = new Set();
 let candidateIndices = [];
 let pausedByUser = false;
 
@@ -377,6 +378,7 @@ function emitQueueState(torrent) {
     activeIndex: activeDownloadIndex,
     queue: [...downloadQueue],
     completed: [...completedIndices],
+    interacted: [...interactedIndices],
     paused: pausedByUser,
     fileProgress,
   });
@@ -474,6 +476,7 @@ async function startPlayback(torrent, index) {
 
   // If this file was waiting in the download queue, remove it so it won't re-queue after playing
   downloadQueue = downloadQueue.filter((i) => i !== index);
+  interactedIndices.add(index);
   playingIndex = index;
   lastSeekRatio = 0.0;
 
@@ -717,6 +720,7 @@ function enqueueDownload(torrent, index) {
   }
 
   pausedByUser = false;
+  interactedIndices.add(index);
   downloadQueue.push(index);
   const pos = downloadQueue.length;
   emit({
