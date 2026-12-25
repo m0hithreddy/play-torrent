@@ -530,9 +530,26 @@ async function startPlayback(torrent, index) {
   }
 }
 
-function launchPlayer(file, index, subPaths, mySession, fromLocal = false) {
+function getMimeType(fileName) {
+  const ext = path.extname(fileName || "").toLowerCase();
+  const map = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/x-m4v",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".avi": "video/x-msvideo",
+    ".mov": "video/quicktime",
+    ".ts": "video/mp2t",
+    ".wmv": "video/x-ms-wmv",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+function launchPlayer(file, index, subPaths, mySession, fromLocal = false, needsLiveSubHttp = false) {
   if (mySession !== playSessionId) return;
   clearPendingLaunch();
+
+  const contentType = getMimeType(file.name);
 
   server = http.createServer((req, res) => {
     const total = file.length;
@@ -553,7 +570,7 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false) {
         "Content-Range": `bytes ${start}-${end}/${total}`,
         "Accept-Ranges": "bytes",
         "Content-Length": end - start + 1,
-        "Content-Type": "application/octet-stream",
+        "Content-Type": contentType,
       });
       const stream = file.createReadStream({ start, end });
       stream.on("error", () => {});
@@ -564,7 +581,7 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false) {
       res.writeHead(200, {
         "Accept-Ranges": "bytes",
         "Content-Length": total,
-        "Content-Type": "application/octet-stream",
+        "Content-Type": contentType,
       });
       const stream = file.createReadStream();
       stream.on("error", () => {});
@@ -590,7 +607,7 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false) {
 
     vlcHttpPort = null;
     vlcHttpPassword = null;
-    if (player === "vlc") {
+    if (player === "vlc" && needsLiveSubHttp) {
       try {
         vlcHttpPort = await pickFreePort();
         vlcHttpPassword = crypto.randomBytes(12).toString("hex");
@@ -683,10 +700,10 @@ function launchWithSubtitles(torrent, file, index, matchedSubs, mySession) {
   let injectedCount = 0;
   const readySubPaths = [];
 
-  const doLaunch = (subs) => {
+  const doLaunch = (subs, needHttp = false) => {
     if (launched || mySession !== playSessionId) return;
     launched = true;
-    launchPlayer(file, index, subs, mySession);
+    launchPlayer(file, index, subs, mySession, false, needHttp);
   };
 
   emit({
@@ -694,7 +711,7 @@ function launchWithSubtitles(torrent, file, index, matchedSubs, mySession) {
     message: `Loading ${matchedSubs.length} subtitle${matchedSubs.length === 1 ? "" : "s"}…`,
   });
 
-  pendingLaunchFn = () => doLaunch([]);
+  pendingLaunchFn = () => doLaunch([], true);
   pendingSubTimer = setTimeout(() => {
     if (!launched && mySession === playSessionId) {
       emit({ event: "subtitle_timeout", count: matchedSubs.length });
@@ -728,7 +745,7 @@ function launchWithSubtitles(torrent, file, index, matchedSubs, mySession) {
 
   Promise.all(subPromises).then(() => {
     if (!launched && mySession === playSessionId) {
-      doLaunch(readySubPaths.filter(Boolean));
+      doLaunch(readySubPaths.filter(Boolean), false);
     }
   });
 }
