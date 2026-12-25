@@ -634,6 +634,7 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false) {
         server = null;
       }
       playingIndex = null;
+      lastSeekRatio = null;
       emit({ event: "player_closed", player });
       // Keep worker alive if there are queued downloads!
       reconcileScheduler(activeTorrent);

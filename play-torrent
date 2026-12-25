@@ -914,6 +914,8 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             cr.fill()
 
     def _clear_live_stats(self):
+        self._seek_pos = None
+        self.progress_bar.queue_draw()
         self.down_pill.set_text("↓ 0 B/s")
         self.up_pill.set_text("↑ 0 B/s")
         self.peers_pill.set_text("0 peers")
