@@ -418,22 +418,26 @@ headerbar {
     background-color: #f8fafc;
     border-bottom: 1px solid #e2e8f0;
 }
-scrollbar.vertical {
+scrollbar.vertical,
+scrollbar.vertical trough,
+scrollbar.vertical contents,
+scrollbar.vertical.right,
+scrollbar.vertical.left {
     background: transparent;
     border: none;
-    min-width: 9px;
-}
-scrollbar.vertical trough {
-    background: transparent;
-    border: none;
-    min-width: 9px;
+    border-left: none;
+    border-right: none;
+    box-shadow: none;
+    padding: 0;
+    margin: 0;
+    min-width: 7px;
 }
 scrollbar.vertical slider {
     background-color: #cbd5e1;
     border-radius: 999px;
     min-width: 5px;
     min-height: 28px;
-    margin: 2px;
+    margin: 1px;
     border: none;
 }
 scrollbar.vertical slider:hover {
@@ -850,10 +854,10 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         col_size = Gtk.TreeViewColumn("Size")
         cell_size = Gtk.CellRendererText()
         cell_size.set_property("xalign", 1.0)
-        cell_size.set_property("xpad", 8)
+        cell_size.set_property("xpad", 4)
         col_size.pack_start(cell_size, False)
         col_size.add_attribute(cell_size, "text", 1)
-        col_size.set_min_width(82)
+        col_size.set_min_width(70)
         self.tree_view.append_column(col_size)
 
         sel = self.tree_view.get_selection()
