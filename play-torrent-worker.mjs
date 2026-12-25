@@ -69,6 +69,33 @@ const CACHE_DIR = path.join(
   process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
   "play-torrent"
 );
+const META_CACHE_DIR = path.join(CACHE_DIR, ".meta");
+
+function extractInfoHashAndTrackers(rawTarget) {
+  const s = (rawTarget || "").trim();
+  const trackers = [];
+  let infoHash = null;
+
+  if (/^[0-9a-fA-F]{40}$/.test(s)) {
+    infoHash = s.toLowerCase();
+  } else if (/^magnet:/i.test(s)) {
+    const qIdx = s.indexOf("?");
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(s.slice(qIdx + 1));
+      for (const xt of params.getAll("xt")) {
+        const m = /^urn:btih:([0-9a-fA-F]{40})$/i.exec(xt);
+        if (m) {
+          infoHash = m[1].toLowerCase();
+          break;
+        }
+      }
+      for (const tr of params.getAll("tr")) {
+        if (tr) trackers.push(tr);
+      }
+    }
+  }
+  return { infoHash, trackers };
+}
 
 const [, , target, player = "vlc", subtitle = "", uploadLimitArg = ""] = process.argv;
 
@@ -826,12 +853,41 @@ rl.on("line", (line) => {
   } catch {}
 });
 
-emit({ event: "status", message: "Fetching torrent metadata…" });
 fs.mkdirSync(CACHE_DIR, { recursive: true });
+fs.mkdirSync(META_CACHE_DIR, { recursive: true });
 
-client.add(target, { path: CACHE_DIR }, (torrent) => {
+let addSource = target;
+const addOpts = { path: CACHE_DIR };
+const { infoHash: hintHash, trackers: magnetTrackers } = extractInfoHashAndTrackers(target);
+let usedMetaCache = false;
+
+if (hintHash) {
+  const metaPath = path.join(META_CACHE_DIR, `${hintHash}.torrent`);
+  if (fs.existsSync(metaPath)) {
+    try {
+      addSource = fs.readFileSync(metaPath);
+      if (magnetTrackers.length > 0) addOpts.announce = magnetTrackers;
+      usedMetaCache = true;
+      emit({ event: "status", message: "Loaded metadata from cache." });
+    } catch {}
+  }
+}
+
+if (!usedMetaCache) {
+  emit({ event: "status", message: "Fetching torrent metadata…" });
+}
+
+client.add(addSource, addOpts, (torrent) => {
   activeTorrent = torrent;
   torrent.files.forEach((f) => f.deselect());
+
+  // Persist immutable .torrent metadata for instant future loads
+  if (!usedMetaCache && torrent.infoHash && torrent.torrentFile) {
+    try {
+      const savePath = path.join(META_CACHE_DIR, `${torrent.infoHash.toLowerCase()}.torrent`);
+      fs.writeFileSync(savePath, torrent.torrentFile);
+    } catch {}
+  }
 
   const videoExts = new Set([".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".ts", ".wmv"]);
   const indexed = torrent.files.map((f, index) => ({ file: f, index }));
