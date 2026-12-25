@@ -19,6 +19,173 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 WORKER_JS = os.path.expanduser("~/.local/bin/play-torrent-worker.mjs")
+CACHE_DIR = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+    "play-torrent",
+)
+META_CACHE_DIR = os.path.join(CACHE_DIR, ".meta")
+
+
+def _bdecode_next(data: bytes, idx: int):
+    """Minimal bencode decoder (stdlib-only) for reading .torrent metadata."""
+    ch = data[idx : idx + 1]
+    if ch == b"i":
+        end = data.index(b"e", idx + 1)
+        return int(data[idx + 1 : end]), end + 1
+    if ch == b"l":
+        idx += 1
+        out = []
+        while data[idx : idx + 1] != b"e":
+            val, idx = _bdecode_next(data, idx)
+            out.append(val)
+        return out, idx + 1
+    if ch == b"d":
+        idx += 1
+        out = {}
+        while data[idx : idx + 1] != b"e":
+            key, idx = _bdecode_next(data, idx)
+            val, idx = _bdecode_next(data, idx)
+            out[key] = val
+        return out, idx + 1
+    colon = data.index(b":", idx)
+    length = int(data[idx:colon])
+    start = colon + 1
+    end = start + length
+    return data[start:end], end
+
+
+def parse_torrent_meta(meta_path: str):
+    """Return dict {name, meta_path, total_size, files: [{rel_path, expected}]} or None."""
+    try:
+        raw = open(meta_path, "rb").read()
+        obj, _ = _bdecode_next(raw, 0)
+        info = obj.get(b"info") or {}
+        name_bytes = info.get(b"name.utf-8") or info.get(b"name") or b""
+        name = name_bytes.decode("utf-8", errors="replace") if name_bytes else os.path.basename(meta_path)
+        files = []
+        if b"files" in info:
+            for fentry in info[b"files"]:
+                parts = fentry.get(b"path.utf-8") or fentry.get(b"path") or []
+                rel = os.path.join(name, *[p.decode("utf-8", errors="replace") for p in parts])
+                files.append({"rel_path": rel, "expected": int(fentry.get(b"length", 0))})
+        else:
+            files.append({"rel_path": name, "expected": int(info.get(b"length", 0))})
+        total = sum(f["expected"] for f in files)
+        return {"name": name, "meta_path": meta_path, "total_size": total, "files": files}
+    except Exception:
+        return None
+
+
+def actual_disk_bytes(path: str) -> int:
+    """Return allocated bytes on disk (accurate for sparse partial torrent files)."""
+    try:
+        st = os.stat(path)
+        allocated = st.st_blocks * 512
+        return min(allocated, st.st_size) if allocated > 0 else st.st_size
+    except OSError:
+        return 0
+
+
+def scan_cache_entries():
+    """Group cached files on disk by torrent using .meta/*.torrent + fallback orphans."""
+    groups = []
+    claimed_paths = set()
+
+    if os.path.isdir(META_CACHE_DIR):
+        for fname in sorted(os.listdir(META_CACHE_DIR)):
+            if not fname.endswith(".torrent"):
+                continue
+            meta_path = os.path.join(META_CACHE_DIR, fname)
+            meta = parse_torrent_meta(meta_path)
+            if not meta:
+                continue
+            present_files = []
+            disk_total = 0
+            for f in meta["files"]:
+                full = os.path.join(CACHE_DIR, f["rel_path"])
+                if os.path.isfile(full):
+                    claimed_paths.add(os.path.normpath(full))
+                    on_disk = actual_disk_bytes(full)
+                    disk_total += on_disk
+                    expected = f["expected"]
+                    if expected > 0:
+                        st_size = os.path.getsize(full)
+                        # Consider complete if allocated >= 99.5% of expected
+                        if on_disk >= expected * 0.995 and st_size >= expected:
+                            status = "Complete"
+                        else:
+                            pct = min(99, int((on_disk / expected) * 100))
+                            status = f"Partial {pct}%"
+                    else:
+                        status = "Complete"
+                    present_files.append(
+                        {
+                            "rel_path": f["rel_path"],
+                            "full_path": full,
+                            "disk_bytes": on_disk,
+                            "expected": expected,
+                            "status": status,
+                        }
+                    )
+            groups.append(
+                {
+                    "name": meta["name"],
+                    "meta_path": meta_path,
+                    "disk_bytes": disk_total,
+                    "expected_total": meta["total_size"],
+                    "files": present_files,
+                }
+            )
+
+    # Catch any files on disk without a matching .meta entry
+    orphan_map = {}
+    if os.path.isdir(CACHE_DIR):
+        for dirpath, dirnames, filenames in os.walk(CACHE_DIR):
+            dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) != META_CACHE_DIR]
+            for fn in filenames:
+                full = os.path.normpath(os.path.join(dirpath, fn))
+                if full in claimed_paths:
+                    continue
+                rel = os.path.relpath(full, CACHE_DIR)
+                top = rel.split(os.sep)[0]
+                on_disk = actual_disk_bytes(full)
+                orphan_map.setdefault(top, []).append(
+                    {
+                        "rel_path": rel,
+                        "full_path": full,
+                        "disk_bytes": on_disk,
+                        "expected": 0,
+                        "status": "On disk",
+                    }
+                )
+
+    for top, flist in sorted(orphan_map.items()):
+        groups.append(
+            {
+                "name": top,
+                "meta_path": None,
+                "disk_bytes": sum(f["disk_bytes"] for f in flist),
+                "expected_total": 0,
+                "files": sorted(flist, key=lambda x: x["rel_path"].lower()),
+            }
+        )
+
+    groups.sort(key=lambda g: g["disk_bytes"], reverse=True)
+    return groups
+
+
+def prune_empty_parents(file_path: str):
+    parent = os.path.dirname(file_path)
+    cache_norm = os.path.normpath(CACHE_DIR)
+    while parent and os.path.normpath(parent) != cache_norm and parent.startswith(cache_norm):
+        try:
+            if not os.listdir(parent):
+                os.rmdir(parent)
+                parent = os.path.dirname(parent)
+            else:
+                break
+        except OSError:
+            break
 
 
 def find_node():
@@ -173,6 +340,38 @@ window {
     border-color: #fecaca;
     color: #b91c1c;
 }
+.cache-card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+.cache-group-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #0f172a;
+}
+.cache-status-done {
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: #15803d;
+}
+.cache-status-partial {
+    font-family: monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: #1d4ed8;
+}
+.cache-status-other {
+    font-family: monospace;
+    font-size: 11px;
+    color: #64748b;
+}
+headerbar {
+    background-color: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+}
 .stat-pill {
     font-family: monospace;
     font-size: 11px;
@@ -301,12 +500,30 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._set_status("Ready to load. Click Load.", "status-idle")
 
     def _build_ui(self):
+        # Top-level HeaderBar with Stream | Cache navigation
+        header_bar = Gtk.HeaderBar()
+        self.set_titlebar(header_bar)
+
+        self.main_stack = Gtk.Stack()
+        self.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.main_stack.set_transition_duration(120)
+
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(self.main_stack)
+        header_bar.set_title_widget(switcher)
+
+        self.set_child(self.main_stack)
+
         outer_scroll = Gtk.ScrolledWindow()
         outer_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         outer_scroll.set_propagate_natural_height(True)
         outer_scroll.set_max_content_height(720)
-        self.set_child(outer_scroll)
+        self.main_stack.add_titled(outer_scroll, "stream", "Stream")
         self._outer_scroll = outer_scroll
+
+        cache_page = self._build_cache_page()
+        self.main_stack.add_titled(cache_page, "cache", "Cache")
+        self.main_stack.connect("notify::visible-child-name", self._on_tab_changed)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         root.set_margin_top(10)
@@ -734,6 +951,218 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._log_scroll.set_size_request(-1, 100)
             self._peers_scroll.set_size_request(-1, 110)
             self._outer_scroll.set_max_content_height(720)
+
+    def _build_cache_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(12)
+        page.set_margin_bottom(12)
+        page.set_margin_start(16)
+        page.set_margin_end(16)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._cache_total_lbl = Gtk.Label(label="Cache: 0 B", xalign=0)
+        self._cache_total_lbl.add_css_class("cache-group-title")
+        self._cache_total_lbl.set_hexpand(True)
+
+        refresh_btn = Gtk.Button(label="Refresh")
+        refresh_btn.add_css_class("secondary-btn")
+        refresh_btn.connect("clicked", lambda *_: self._refresh_cache_view())
+
+        clear_all_btn = Gtk.Button(label="Clear All")
+        clear_all_btn.add_css_class("queue-icon-btn")
+        clear_all_btn.add_css_class("queue-rm-btn")
+        clear_all_btn.set_margin_start(4)
+        clear_all_btn.connect("clicked", self._on_cache_clear_all)
+
+        bar.append(self._cache_total_lbl)
+        bar.append(refresh_btn)
+        bar.append(clear_all_btn)
+        page.append(bar)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+
+        self._cache_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        scroll.set_child(self._cache_list_box)
+        page.append(scroll)
+        return page
+
+    def _on_tab_changed(self, stack, _pspec):
+        if stack.get_visible_child_name() == "cache":
+            self._refresh_cache_view()
+
+    def _confirm_action(self, heading: str, body: str, on_confirm):
+        dlg = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.NONE,
+            text=heading,
+            secondary_text=body,
+        )
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        del_btn = dlg.add_button("Delete", Gtk.ResponseType.ACCEPT)
+        del_btn.add_css_class("stop-btn")
+
+        def on_resp(d, resp):
+            d.destroy()
+            if resp == Gtk.ResponseType.ACCEPT:
+                on_confirm()
+
+        dlg.connect("response", on_resp)
+        dlg.present()
+
+    def _refresh_cache_view(self):
+        child = self._cache_list_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._cache_list_box.remove(child)
+            child = nxt
+
+        groups = scan_cache_entries()
+        grand_total = sum(g["disk_bytes"] for g in groups)
+        self._cache_total_lbl.set_text(
+            f"Cache used: {fmt_bytes(grand_total)} ({len(groups)} "
+            + ("torrent)" if len(groups) == 1 else "torrents)")
+        )
+
+        if not groups:
+            empty = Gtk.Label(label="No cached torrents or files yet.", xalign=0.5)
+            empty.add_css_class("drop-subtitle")
+            empty.set_margin_top(40)
+            self._cache_list_box.append(empty)
+            return
+
+        for group in groups:
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.add_css_class("cache-card")
+
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            title = Gtk.Label(label=group["name"], xalign=0)
+            title.add_css_class("cache-group-title")
+            title.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            title.set_tooltip_text(group["name"])
+            title.set_hexpand(True)
+
+            if group["expected_total"] > 0:
+                size_txt = f"{fmt_bytes(group['disk_bytes'])} / {fmt_bytes(group['expected_total'])}"
+            else:
+                size_txt = fmt_bytes(group["disk_bytes"])
+            sz_lbl = Gtk.Label(label=size_txt, xalign=1)
+            sz_lbl.add_css_class("queue-size")
+
+            hdr.append(title)
+            hdr.append(sz_lbl)
+
+            if group.get("meta_path"):
+                load_btn = Gtk.Button(label="Load")
+                load_btn.add_css_class("secondary-btn")
+                load_btn.connect("clicked", lambda _b, mp=group["meta_path"]: self._load_cached_torrent(mp))
+                hdr.append(load_btn)
+
+            del_btn = Gtk.Button(label="Delete")
+            del_btn.add_css_class("queue-icon-btn")
+            del_btn.add_css_class("queue-rm-btn")
+            del_btn.set_tooltip_text("Delete torrent files and metadata cache")
+            del_btn.connect("clicked", lambda _b, g=group: self._on_delete_cache_group(g))
+            hdr.append(del_btn)
+            card.append(hdr)
+
+            if group["files"]:
+                for f in group["files"]:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.add_css_class("queue-row")
+                    row.set_margin_start(8)
+
+                    name_lbl = Gtk.Label(label=os.path.basename(f["full_path"]), xalign=0)
+                    name_lbl.add_css_class("queue-name")
+                    name_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                    name_lbl.set_tooltip_text(f["rel_path"])
+                    name_lbl.set_hexpand(True)
+
+                    st_lbl = Gtk.Label(label=f["status"], xalign=1)
+                    if f["status"] == "Complete":
+                        st_lbl.add_css_class("cache-status-done")
+                    elif f["status"].startswith("Partial"):
+                        st_lbl.add_css_class("cache-status-partial")
+                    else:
+                        st_lbl.add_css_class("cache-status-other")
+
+                    fsz_txt = (
+                        f"{fmt_bytes(f['disk_bytes'])} / {fmt_bytes(f['expected'])}"
+                        if f["expected"] > 0 and f["status"].startswith("Partial")
+                        else fmt_bytes(f["disk_bytes"])
+                    )
+                    fsz_lbl = Gtk.Label(label=fsz_txt, xalign=1)
+                    fsz_lbl.add_css_class("queue-size")
+
+                    rm_btn = Gtk.Button(label="✕")
+                    rm_btn.add_css_class("queue-icon-btn")
+                    rm_btn.add_css_class("queue-rm-btn")
+                    rm_btn.set_tooltip_text("Delete this file only")
+                    rm_btn.connect("clicked", lambda _b, fp=f["full_path"]: self._delete_single_cache_file(fp))
+
+                    row.append(name_lbl)
+                    row.append(st_lbl)
+                    row.append(fsz_lbl)
+                    row.append(rm_btn)
+                    card.append(row)
+            else:
+                meta_only = Gtk.Label(label="Metadata cached (no downloaded files on disk)", xalign=0)
+                meta_only.add_css_class("drop-subtitle")
+                meta_only.set_margin_start(8)
+                card.append(meta_only)
+
+            self._cache_list_box.append(card)
+
+    def _load_cached_torrent(self, meta_path: str):
+        self._load_new_target(meta_path, "Loaded cached torrent. Click Load.")
+        self.main_stack.set_visible_child_name("stream")
+
+    def _delete_single_cache_file(self, full_path: str):
+        try:
+            if os.path.isfile(full_path):
+                os.remove(full_path)
+            prune_empty_parents(full_path)
+        except OSError as exc:
+            self._append_log(f"Failed to delete {full_path}: {exc}")
+        self._refresh_cache_view()
+
+    def _on_delete_cache_group(self, group: dict):
+        def do_delete():
+            for f in group["files"]:
+                try:
+                    if os.path.isfile(f["full_path"]):
+                        os.remove(f["full_path"])
+                    prune_empty_parents(f["full_path"])
+                except OSError:
+                    pass
+            mp = group.get("meta_path")
+            if mp and os.path.isfile(mp):
+                try:
+                    os.remove(mp)
+                except OSError:
+                    pass
+            self._refresh_cache_view()
+
+        self._confirm_action(
+            f"Delete '{group['name']}'?",
+            "This removes all cached files for this torrent and its saved .meta entry.",
+            do_delete,
+        )
+
+    def _on_cache_clear_all(self, *_args):
+        def do_clear():
+            if os.path.isdir(CACHE_DIR):
+                shutil.rmtree(CACHE_DIR, ignore_errors=True)
+            self._refresh_cache_view()
+
+        self._confirm_action(
+            "Clear entire Play Torrent cache?",
+            "This deletes all downloaded videos, subtitles, and saved .meta files in ~/.cache/play-torrent.",
+            do_clear,
+        )
 
     def _setup_drop_target(self, widget):
         drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
