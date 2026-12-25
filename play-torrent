@@ -22,17 +22,36 @@ WORKER_JS = os.path.expanduser("~/.local/bin/play-torrent-worker.mjs")
 
 
 def find_node():
-    """Locate node on PATH, under ~/.nvm, or standard system locations."""
-    found = shutil.which("node")
-    if found:
-        return found
+    """Locate a modern Node.js (>= 18), preferring ~/.nvm over outdated system node."""
+    candidates = []
     nvm_nodes = sorted(
         glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/node")),
         reverse=True,
     )
-    for candidate in nvm_nodes + ["/usr/local/bin/node", "/usr/bin/node"]:
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
+    candidates.extend(nvm_nodes)
+    found = shutil.which("node")
+    if found:
+        candidates.append(found)
+    candidates.extend(["/usr/local/bin/node", "/usr/bin/node"])
+
+    seen = set()
+    for candidate in candidates:
+        if not candidate or candidate in seen:
+            continue
+        seen.add(candidate)
+        if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+            continue
+        try:
+            out = subprocess.check_output(
+                [candidate, "-p", "process.versions.node.split('.')[0]"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            ).strip()
+            if out.isdigit() and int(out) >= 18:
+                return candidate
+        except Exception:
+            continue
     return None
 
 LIGHT_CSS = b"""
