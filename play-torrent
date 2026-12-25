@@ -344,29 +344,75 @@ window {
     background-color: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 12px;
-    padding: 10px 12px;
+    padding: 8px 12px;
 }
 .cache-group-title {
     font-size: 13px;
     font-weight: 700;
     color: #0f172a;
 }
-.cache-status-done {
-    font-family: monospace;
+.cache-badge-done {
     font-size: 11px;
     font-weight: 600;
     color: #15803d;
+    background-color: #dcfce7;
+    border-radius: 999px;
+    padding: 2px 8px;
 }
-.cache-status-partial {
-    font-family: monospace;
+.cache-badge-partial {
     font-size: 11px;
     font-weight: 600;
     color: #1d4ed8;
+    background-color: #dbeafe;
+    border-radius: 999px;
+    padding: 2px 8px;
 }
-.cache-status-other {
-    font-family: monospace;
+.cache-badge-other {
     font-size: 11px;
-    color: #64748b;
+    font-weight: 600;
+    color: #475569;
+    background-color: #f1f5f9;
+    border-radius: 999px;
+    padding: 2px 8px;
+}
+.cache-mini-bar trough {
+    background-color: #e2e8f0;
+    border-radius: 999px;
+    min-height: 5px;
+}
+.cache-mini-bar progress {
+    background-color: #2563eb;
+    border-radius: 999px;
+    min-height: 5px;
+}
+.cache-mini-bar.done progress {
+    background-color: #16a34a;
+}
+.cache-load-btn {
+    background-color: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.cache-load-btn:hover {
+    background-color: #dbeafe;
+    border-color: #93c5fd;
+}
+.cache-del-btn {
+    background-color: #fef2f2;
+    color: #dc2626;
+    border: 1px solid #fecaca;
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.cache-del-btn:hover {
+    background-color: #fee2e2;
+    border-color: #fca5a5;
 }
 headerbar {
     background-color: #f8fafc;
@@ -1040,36 +1086,57 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             card.add_css_class("cache-card")
 
+            # Accordion header: collapsed by default, multiple can be open independently
+            expander = Gtk.Expander()
+            expander.set_expanded(False)
+
             hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.set_hexpand(True)
+
             title = Gtk.Label(label=group["name"], xalign=0)
             title.add_css_class("cache-group-title")
             title.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
             title.set_tooltip_text(group["name"])
             title.set_hexpand(True)
 
+            fcnt = len(group["files"])
+            count_lbl = Gtk.Label(label=f"{fcnt} file" if fcnt == 1 else f"{fcnt} files")
+            count_lbl.add_css_class("cache-badge-other")
+
             if group["expected_total"] > 0:
                 size_txt = f"{fmt_bytes(group['disk_bytes'])} / {fmt_bytes(group['expected_total'])}"
             else:
                 size_txt = fmt_bytes(group["disk_bytes"])
             sz_lbl = Gtk.Label(label=size_txt, xalign=1)
-            sz_lbl.add_css_class("queue-size")
+            sz_lbl.add_css_class("stat-pill")
 
             hdr.append(title)
+            hdr.append(count_lbl)
             hdr.append(sz_lbl)
 
             if group.get("meta_path"):
                 load_btn = Gtk.Button(label="Load")
-                load_btn.add_css_class("secondary-btn")
+                load_btn.add_css_class("cache-load-btn")
                 load_btn.connect("clicked", lambda _b, mp=group["meta_path"]: self._load_cached_torrent(mp))
                 hdr.append(load_btn)
 
             del_btn = Gtk.Button(label="Delete")
-            del_btn.add_css_class("queue-icon-btn")
-            del_btn.add_css_class("queue-rm-btn")
+            del_btn.add_css_class("cache-del-btn")
             del_btn.set_tooltip_text("Delete torrent files and metadata cache")
             del_btn.connect("clicked", lambda _b, g=group: self._on_delete_cache_group(g))
             hdr.append(del_btn)
-            card.append(hdr)
+            expander.set_label_widget(hdr)
+
+            # Scrollable body with fixed max height (never grows infinitely)
+            body_scroll = Gtk.ScrolledWindow()
+            body_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            body_scroll.set_overlay_scrolling(False)
+            body_scroll.set_propagate_natural_height(True)
+            body_scroll.set_max_content_height(260)
+            body_scroll.set_margin_top(6)
+
+            body_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+            body_box.set_margin_end(4)
 
             if group["files"]:
                 # Build nested directory tree inside each torrent card
@@ -1090,21 +1157,21 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 def render_node(node, depth=0):
                     for folder_name in sorted(node["folders"].keys(), key=str.lower):
                         frow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                        frow.set_margin_start(8 + depth * 18)
-                        frow.set_margin_top(2)
+                        frow.set_margin_start(6 + depth * 18)
+                        frow.set_margin_top(4)
                         ficon = Gtk.Image.new_from_icon_name("folder-symbolic")
                         ficon.set_pixel_size(14)
                         flbl = Gtk.Label(label=folder_name, xalign=0)
                         flbl.add_css_class("section-label")
                         frow.append(ficon)
                         frow.append(flbl)
-                        card.append(frow)
+                        body_box.append(frow)
                         render_node(node["folders"][folder_name], depth + 1)
 
                     for display_name, f in sorted(node["files"], key=lambda pair: pair[0].lower()):
                         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                         row.add_css_class("queue-row")
-                        row.set_margin_start(8 + depth * 18)
+                        row.set_margin_start(6 + depth * 18)
 
                         file_icon = Gtk.Image.new_from_icon_name("video-x-generic-symbolic")
                         file_icon.set_pixel_size(14)
@@ -1115,13 +1182,33 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                         name_lbl.set_tooltip_text(f["rel_path"])
                         name_lbl.set_hexpand(True)
 
-                        st_lbl = Gtk.Label(label=f["status"], xalign=1)
+                        # Mini rounded progress bar for aligned visual feedback
+                        mini_bar = Gtk.ProgressBar()
+                        mini_bar.set_size_request(56, -1)
+                        mini_bar.set_valign(Gtk.Align.CENTER)
+                        mini_bar.add_css_class("cache-mini-bar")
                         if f["status"] == "Complete":
-                            st_lbl.add_css_class("cache-status-done")
-                        elif f["status"].startswith("Partial"):
-                            st_lbl.add_css_class("cache-status-partial")
+                            mini_bar.set_fraction(1.0)
+                            mini_bar.add_css_class("done")
+                        elif f["expected"] > 0:
+                            mini_bar.set_fraction(min(1.0, f["disk_bytes"] / f["expected"]))
                         else:
-                            st_lbl.add_css_class("cache-status-other")
+                            mini_bar.set_fraction(0.0)
+
+                        # Fixed-width pill badge
+                        if f["status"] == "Complete":
+                            badge_txt = "Complete"
+                            badge_cls = "cache-badge-done"
+                        elif f["status"].startswith("Partial"):
+                            pct_str = f["status"].split()[-1]
+                            badge_txt = pct_str
+                            badge_cls = "cache-badge-partial"
+                        else:
+                            badge_txt = "On disk"
+                            badge_cls = "cache-badge-other"
+                        st_lbl = Gtk.Label(label=badge_txt, xalign=0.5)
+                        st_lbl.set_width_chars(8)
+                        st_lbl.add_css_class(badge_cls)
 
                         fsz_txt = (
                             f"{fmt_bytes(f['disk_bytes'])} / {fmt_bytes(f['expected'])}"
@@ -1129,6 +1216,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                             else fmt_bytes(f["disk_bytes"])
                         )
                         fsz_lbl = Gtk.Label(label=fsz_txt, xalign=1)
+                        fsz_lbl.set_width_chars(19)
                         fsz_lbl.add_css_class("queue-size")
 
                         rm_btn = Gtk.Button(label="✕")
@@ -1139,18 +1227,22 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
                         row.append(file_icon)
                         row.append(name_lbl)
+                        row.append(mini_bar)
                         row.append(st_lbl)
                         row.append(fsz_lbl)
                         row.append(rm_btn)
-                        card.append(row)
+                        body_box.append(row)
 
                 render_node(root_node, 0)
             else:
                 meta_only = Gtk.Label(label="Metadata cached (no downloaded files on disk)", xalign=0)
                 meta_only.add_css_class("drop-subtitle")
-                meta_only.set_margin_start(8)
-                card.append(meta_only)
+                meta_only.set_margin_start(6)
+                body_box.append(meta_only)
 
+            body_scroll.set_child(body_box)
+            expander.set_child(body_scroll)
+            card.append(expander)
             self._cache_list_box.append(card)
 
     def _load_cached_torrent(self, meta_path: str):
