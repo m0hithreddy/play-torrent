@@ -2038,6 +2038,7 @@ class PlayTorrentApp(Gtk.Application):
             self.win = PlayTorrentWindow(self, initial_target=initial)
         elif initial:
             self.win._load_new_target(initial, "Ready to load. Click Load.")
+            self.win.main_stack.set_visible_child_name("stream")
         self.win.present()
         return 0
 
