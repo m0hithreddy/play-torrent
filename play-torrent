@@ -527,11 +527,12 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         tree_scroll.set_size_request(-1, 150)
         tree_scroll.add_css_class("tree-card")
 
-        # columns: name, size, file_index (-1 for folders), is_file, icon_name, status
-        self.tree_store = Gtk.TreeStore(str, str, int, bool, str, str)
+        # columns: name, size, file_index (-1 for folders), is_file, icon_name, status, full_path_tooltip
+        self.tree_store = Gtk.TreeStore(str, str, int, bool, str, str, str)
         self._file_row_refs = {}
         self.tree_view = Gtk.TreeView(model=self.tree_store)
         self.tree_view.set_headers_visible(False)
+        self.tree_view.set_tooltip_column(6)
         self.tree_view.add_css_class("tree-view")
         self.tree_view.connect("row-activated", self._on_tree_row_activated)
 
@@ -713,6 +714,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self._is_split_layout = split
         if split:
             self.bottom_split.set_orientation(Gtk.Orientation.HORIZONTAL)
+            self.bottom_split.set_homogeneous(True)
             self.bottom_split.set_spacing(18)
             self._tree_scroll.set_size_request(-1, 220)
             self._log_scroll.set_size_request(-1, 120)
@@ -720,6 +722,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._outer_scroll.set_max_content_height(1080)
         else:
             self.bottom_split.set_orientation(Gtk.Orientation.VERTICAL)
+            self.bottom_split.set_homogeneous(False)
             self.bottom_split.set_spacing(12)
             self._tree_scroll.set_size_request(-1, 150)
             self._log_scroll.set_size_request(-1, 100)
@@ -747,6 +750,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._stop_stream(clear_ui=True)
         self._suppress_entry_signal = True
         self.target_entry.set_text(normalized)
+        self.target_entry.set_tooltip_text(normalized)
         self._suppress_entry_signal = False
         self._active_target = ""
         self._set_status(status_msg, "status-idle")
@@ -837,6 +841,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
     def _set_status(self, text: str, css_class: str = "status-idle"):
         self.status_label.set_text(text)
+        self.status_label.set_tooltip_text(text)
         for cls in ("status-idle", "status-active", "status-done", "status-error"):
             self.status_label.remove_css_class(cls)
         self.status_label.add_css_class(css_class)
@@ -938,7 +943,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 key = "/".join(parts[: i + 1])
                 if key not in folder_iters:
                     folder_iters[key] = self.tree_store.append(
-                        parent, [part, "", -1, False, "folder-symbolic", ""]
+                        parent, [part, "", -1, False, "folder-symbolic", "", key]
                     )
                 parent = folder_iters[key]
             fidx = int(entry.get("index", -1))
@@ -951,6 +956,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                     True,
                     "video-x-generic-symbolic",
                     "",
+                    rel_path,
                 ],
             )
             if fidx >= 0:
@@ -1025,6 +1031,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             name_lbl = Gtk.Label(label=name, xalign=0)
             name_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
             name_lbl.set_hexpand(True)
+            name_lbl.set_tooltip_text(name)
             name_lbl.add_css_class("queue-name")
 
             size_lbl = Gtk.Label(label=size, xalign=1)
