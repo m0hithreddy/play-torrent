@@ -660,14 +660,17 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         if adj:
             adj.set_value(adj.get_upper() - adj.get_page_size())
 
-    def _reset_stats(self):
-        self.progress_bar.set_fraction(0.0)
+    def _clear_live_stats(self):
         self.down_pill.set_text("↓ 0 B/s")
         self.up_pill.set_text("↑ 0 B/s")
         self.peers_pill.set_text("0 peers")
-        self.size_pill.set_text("0%")
         self.peers_expander.set_label("Peers (0)")
-        self.peers_buffer.set_text("")
+        self.peers_buffer.set_text("No active peers.")
+
+    def _reset_stats(self):
+        self.progress_bar.set_fraction(0.0)
+        self.size_pill.set_text("0%")
+        self._clear_live_stats()
 
     def _set_running_ui(self, running: bool):
         self.play_btn.set_sensitive(not running)
@@ -909,6 +912,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         elif kind == "player_closed":
             self._append_log(f"{evt.get('player', 'Player').upper()} closed.")
         elif kind == "stopped":
+            self._clear_live_stats()
             self._append_log("Stream stopped.")
         elif kind == "error":
             msg = evt.get("message", "Unknown error")
@@ -921,6 +925,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.proc = None
         self._set_running_ui(False)
         self.launch_no_sub_btn.set_visible(False)
+        self._clear_live_stats()
         if code in (0, -signal.SIGTERM, -signal.SIGINT, 143, 130):
             if "Error:" not in self.status_label.get_text():
                 self._set_status("Stopped.", "status-idle")
@@ -948,11 +953,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             proc.terminate()
         self._set_running_ui(False)
         self.launch_no_sub_btn.set_visible(False)
-        self.down_pill.set_text("↓ 0 B/s")
-        self.up_pill.set_text("↑ 0 B/s")
-        self.peers_pill.set_text("0 peers")
-        self.peers_expander.set_label("Peers (0)")
-        self.peers_buffer.set_text("No active peers.")
+        self._clear_live_stats()
         if clear_ui:
             self.tree_box.set_visible(False)
             self.tree_store.clear()
