@@ -899,8 +899,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             proc.stdin.flush()
             if play:
                 self._set_status("Starting selected video…", "status-active")
-            else:
-                self._set_status("Starting download…", "status-active")
+            # For download-only, let the worker update status only when it actually starts downloading
         except Exception as exc:
             self._set_status(f"Error: {exc}", "status-error")
             self._append_log(f"Error selecting file: {exc}")
