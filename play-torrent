@@ -62,8 +62,8 @@ window {
 .drop-zone {
     background-color: #ffffff;
     border: 2px dashed #cbd5e1;
-    border-radius: 14px;
-    padding: 24px 20px;
+    border-radius: 12px;
+    padding: 10px 16px;
 }
 .drop-zone.drag-active {
     background-color: #eff6ff;
@@ -87,7 +87,7 @@ window {
     background-color: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 12px;
-    padding: 12px 14px;
+    padding: 8px 12px;
 }
 .status-text {
     font-size: 12px;
@@ -223,7 +223,7 @@ progressbar progress {
     color: #ffffff;
     font-weight: 600;
     border-radius: 10px;
-    padding: 10px 22px;
+    padding: 7px 20px;
     border: none;
 }
 .play-btn:hover { background: #1d4ed8; }
@@ -232,7 +232,7 @@ progressbar progress {
     color: #b91c1c;
     font-weight: 600;
     border-radius: 10px;
-    padding: 10px 18px;
+    padding: 7px 16px;
     border: 1px solid #fecaca;
 }
 .stop-btn:hover { background: #fecaca; }
@@ -241,7 +241,7 @@ progressbar progress {
     color: #15803d;
     font-weight: 600;
     border-radius: 10px;
-    padding: 10px 18px;
+    padding: 7px 16px;
     border: 1px solid #bbf7d0;
 }
 .resume-btn:hover { background: #bbf7d0; }
@@ -308,39 +308,35 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.set_child(outer_scroll)
         self._outer_scroll = outer_scroll
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        root.set_margin_top(16)
-        root.set_margin_bottom(16)
-        root.set_margin_start(18)
-        root.set_margin_end(18)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
+        root.set_margin_top(10)
+        root.set_margin_bottom(12)
+        root.set_margin_start(16)
+        root.set_margin_end(16)
         outer_scroll.set_child(root)
         self._root = root
 
-        # Header
-        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title = Gtk.Label(label="Play Torrent", xalign=0)
-        title.add_css_class("drop-title")
-        subtitle = Gtk.Label(label="Drop a .torrent file or paste a magnet link", xalign=0)
-        subtitle.add_css_class("drop-subtitle")
-        title_box.append(title)
-        title_box.append(subtitle)
-        root.append(title_box)
-
-        # Drag & drop zone
-        self.drop_zone = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        # Compact horizontal drag & drop strip
+        self.drop_zone = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.drop_zone.add_css_class("drop-zone")
         drop_icon = Gtk.Image.new_from_icon_name("document-open-symbolic")
-        drop_icon.set_pixel_size(28)
-        drop_label = Gtk.Label(label="Drop .torrent file or magnet link here")
+        drop_icon.set_pixel_size(20)
+        drop_text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        drop_text_box.set_hexpand(True)
+        drop_label = Gtk.Label(label="Drop .torrent file or magnet link here", xalign=0)
         drop_label.add_css_class("drop-title")
+        drop_sub = Gtk.Label(label="Or paste a link below", xalign=0)
+        drop_sub.add_css_class("drop-subtitle")
+        drop_text_box.append(drop_label)
+        drop_text_box.append(drop_sub)
 
-        browse_btn = Gtk.Button(label="Browse .torrent file…")
+        browse_btn = Gtk.Button(label="Browse .torrent…")
         browse_btn.add_css_class("secondary-btn")
-        browse_btn.set_halign(Gtk.Align.CENTER)
+        browse_btn.set_valign(Gtk.Align.CENTER)
         browse_btn.connect("clicked", self._on_browse_torrent)
 
         self.drop_zone.append(drop_icon)
-        self.drop_zone.append(drop_label)
+        self.drop_zone.append(drop_text_box)
         self.drop_zone.append(browse_btn)
         root.append(self.drop_zone)
 
