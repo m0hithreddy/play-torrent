@@ -833,6 +833,12 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._populate_file_tree(files)
             self._set_status(f"Found {len(files)} videos — choose one below (paused)", "status-active")
             self._append_log(f"Multiple videos detected ({len(files)}). Swarm paused until selection.")
+        elif kind == "subtitles":
+            names = evt.get("files", [])
+            if names:
+                preview = ", ".join(names[:3])
+                extra = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
+                self._append_log(f"Loaded subtitles (default: {names[0]}): {preview}{extra}")
         elif kind == "playing":
             player = evt.get("player", "vlc").upper()
             fname = evt.get("file", "")

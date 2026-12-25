@@ -140,7 +140,80 @@ client.on("error", (err) => {
   shutdown(1);
 });
 
-function startStreaming(torrent, file) {
+function findMatchingSubtitles(torrent, mainFile) {
+  const subExts = new Set([".srt", ".vtt", ".ass", ".sub"]);
+  const allSubs = torrent.files.filter((f) =>
+    subExts.has(path.extname(f.name).toLowerCase())
+  );
+  if (!allSubs.length) return [];
+
+  const mainDir = path.dirname(mainFile.path.replace(/\\/g, "/"));
+  const mainStem = path
+    .basename(mainFile.name, path.extname(mainFile.name))
+    .toLowerCase();
+  const epMatch = mainStem.match(/s\d{1,2}e\d{1,2}/i);
+  const epCode = epMatch ? epMatch[0].toLowerCase() : null;
+
+  const matched = allSubs.filter((sub) => {
+    const normSub = sub.path.replace(/\\/g, "/");
+    const subDir = path.dirname(normSub);
+    const subLow = normSub.toLowerCase();
+    const subBase = path.basename(sub.name, path.extname(sub.name)).toLowerCase();
+
+    // Exact or prefix stem match (e.g. Movie.en.srt or Show.S01E01.eng.srt)
+    if (subBase === mainStem || subBase.startsWith(mainStem + ".")) return true;
+    // Episode-code match for season packs (e.g. Subs/Show.S01E01/English.srt)
+    if (epCode && subLow.includes(epCode)) return true;
+    // Same folder or direct Subs/Subtitles subfolder (only reliable when single-video or named generally)
+    if (
+      subDir === mainDir ||
+      subDir === path.posix.join(mainDir, "Subs") ||
+      subDir === path.posix.join(mainDir, "Subtitles") ||
+      subDir === path.posix.join(mainDir, "subs") ||
+      subDir === path.posix.join(mainDir, "subtitles")
+    ) {
+      return !epCode;
+    }
+    return false;
+  });
+
+  // Sort English first (preferring non-SDH/forced when possible), then alphabetically
+  const score = (f) => {
+    const s = f.path.toLowerCase();
+    const isEng = /(^|[^a-z])(en|eng|english)([^a-z]|$)/.test(s);
+    const isExtra = /(sdh|forced|cc|commentary)/.test(s);
+    if (isEng && !isExtra) return 0;
+    if (isEng) return 1;
+    return 2;
+  };
+
+  return matched.sort((a, b) => score(a) - score(b) || a.path.localeCompare(b.path));
+}
+
+function downloadFileToDisk(file, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    const outPath = path.join("/tmp/webtorrent", file.path);
+    const done = (ok) => {
+      clearTimeout(timer);
+      resolve(ok && fs.existsSync(outPath) ? outPath : null);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+
+    try {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      const ws = fs.createWriteStream(outPath);
+      const rs = file.createReadStream();
+      rs.on("error", () => done(false));
+      ws.on("error", () => done(false));
+      ws.on("finish", () => done(true));
+      rs.pipe(ws);
+    } catch {
+      done(false);
+    }
+  });
+}
+
+async function startStreaming(torrent, file) {
   stopPlaybackOnly();
 
   waitingForSelection = false;
@@ -151,12 +224,36 @@ function startStreaming(torrent, file) {
     torrent.resume();
   }
 
-  // Select only the chosen file so bandwidth stays focused on it
+  // Match sidecar subtitle files inside the torrent (skipped if user chose a manual subtitle)
+  const matchedSubs = subtitle ? [] : findMatchingSubtitles(torrent, file);
+  const selectedSet = new Set([file, ...matchedSubs]);
+
+  // Select only the chosen video + its matched subtitles
   torrent.files.forEach((f) => {
-    if (f === file) f.select();
+    if (selectedSet.has(f)) f.select();
     else f.deselect();
   });
   activeFile = file;
+
+  let subPaths = [];
+  if (subtitle) {
+    subPaths = [subtitle];
+  } else if (matchedSubs.length > 0) {
+    emit({
+      event: "status",
+      message: `Loading ${matchedSubs.length} subtitle${matchedSubs.length === 1 ? "" : "s"}…`,
+    });
+    const results = await Promise.all(
+      matchedSubs.slice(0, 8).map((sf) => downloadFileToDisk(sf, 4500))
+    );
+    subPaths = results.filter(Boolean);
+    if (subPaths.length > 0) {
+      emit({
+        event: "subtitles",
+        files: subPaths.map((p) => path.basename(p)),
+      });
+    }
+  }
 
   server = http.createServer((req, res) => {
     const total = file.length;
@@ -207,10 +304,24 @@ function startStreaming(torrent, file) {
       url,
     });
 
-    const args =
-      player === "mpv"
-        ? ["--really-quiet", "--loop=no", ...(subtitle ? [`--sub-file=${subtitle}`] : []), url]
-        : ["--play-and-exit", "--quiet", ...(subtitle ? [`--sub-file=${subtitle}`] : []), url];
+    let args;
+    if (player === "mpv") {
+      args = ["--really-quiet", "--loop=no"];
+      for (const sp of subPaths) {
+        args.push(`--sub-file=${sp}`);
+      }
+      args.push(url);
+    } else {
+      args = ["--play-and-exit", "--quiet"];
+      if (subPaths.length > 0) {
+        args.push(`--sub-file=${subPaths[0]}`);
+        if (subPaths.length > 1) {
+          const extras = subPaths.slice(1).map((sp) => pathToFileURL(sp).href).join("#");
+          args.push(`--input-slave=${extras}`);
+        }
+      }
+      args.push(url);
+    }
 
     const bin = player === "mpv" ? "mpv" : "vlc";
     const proc = spawn(bin, args, { stdio: "ignore" });
