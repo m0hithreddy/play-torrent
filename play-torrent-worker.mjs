@@ -62,6 +62,11 @@ async function loadWebTorrent() {
   );
 }
 
+const CACHE_DIR = path.join(
+  process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
+  "play-torrent"
+);
+
 const [, , target, player = "vlc", subtitle = "", uploadLimitArg = ""] = process.argv;
 
 function emit(obj) {
@@ -318,7 +323,7 @@ function findMatchingSubtitles(torrent, mainFile) {
 
 function downloadFileToDisk(file, timeoutMs = 4000) {
   return new Promise((resolve) => {
-    const outPath = path.join("/tmp/webtorrent", file.path);
+    const outPath = path.join(CACHE_DIR, file.path);
     const done = (ok) => {
       clearTimeout(timer);
       resolve(ok && fs.existsSync(outPath) ? outPath : null);
@@ -586,7 +591,7 @@ rl.on("line", (line) => {
 
 emit({ event: "status", message: "Fetching torrent metadata…" });
 
-const outDir = "/tmp/webtorrent";
+const outDir = CACHE_DIR;
 fs.mkdirSync(outDir, { recursive: true });
 
 client.add(target, { path: outDir }, (torrent) => {
