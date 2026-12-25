@@ -344,7 +344,7 @@ function downloadFileToDisk(file, timeoutMs = 4000) {
   });
 }
 
-async function startStreaming(torrent, file) {
+async function startStreaming(torrent, file, shouldPlay = true) {
   stopPlaybackOnly();
   const mySession = ++streamSessionId;
 
@@ -366,6 +366,27 @@ async function startStreaming(torrent, file) {
     else f.deselect();
   });
   activeFile = file;
+
+  // Download-only mode: no HTTP server, no player launch; pauses automatically at 100%
+  if (!shouldPlay) {
+    emit({
+      event: "downloading",
+      file: file.name,
+      subCount: matchedSubs.length,
+    });
+    if (matchedSubs.length > 0) {
+      Promise.all(matchedSubs.map((sf) => downloadFileToDisk(sf, 120000))).then((paths) => {
+        const ready = paths.filter(Boolean);
+        if (ready.length > 0 && mySession === streamSessionId) {
+          emit({
+            event: "subtitles",
+            files: ready.map((p) => path.basename(p)),
+          });
+        }
+      });
+    }
+    return;
+  }
 
   let launched = false;
   let injectedCount = 0;
@@ -581,7 +602,8 @@ rl.on("line", (line) => {
     if (typeof cmd.select === "number" && activeTorrent) {
       const file = activeTorrent.files[cmd.select];
       if (file) {
-        startStreaming(activeTorrent, file);
+        const shouldPlay = cmd.play !== false;
+        startStreaming(activeTorrent, file, shouldPlay);
       } else {
         emit({ event: "error", message: `Invalid file index: ${cmd.select}` });
       }

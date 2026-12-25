@@ -372,11 +372,16 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         tree_lbl = Gtk.Label(label="Select a video to stream", xalign=0)
         tree_lbl.add_css_class("section-label")
         tree_lbl.set_hexpand(True)
+        self.download_sel_btn = Gtk.Button(label="Download")
+        self.download_sel_btn.add_css_class("secondary-btn")
+        self.download_sel_btn.set_sensitive(False)
+        self.download_sel_btn.connect("clicked", self._on_download_selected)
         self.play_sel_btn = Gtk.Button(label="Play selected")
         self.play_sel_btn.add_css_class("secondary-btn")
         self.play_sel_btn.set_sensitive(False)
         self.play_sel_btn.connect("clicked", self._on_play_selected)
         tree_header.append(tree_lbl)
+        tree_header.append(self.download_sel_btn)
         tree_header.append(self.play_sel_btn)
         self.tree_box.append(tree_header)
 
@@ -707,6 +712,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         self.tree_view.expand_all()
         self.play_sel_btn.set_sensitive(False)
+        self.download_sel_btn.set_sensitive(False)
         self.tree_box.set_visible(True)
         self._apply_responsive_layout()
 
@@ -719,24 +725,31 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         return None
 
     def _on_tree_selection_changed(self, *_args):
-        self.play_sel_btn.set_sensitive(self._get_selected_file_index() is not None)
+        has_file = self._get_selected_file_index() is not None
+        self.play_sel_btn.set_sensitive(has_file)
+        self.download_sel_btn.set_sensitive(has_file)
 
     def _on_tree_row_activated(self, _view, path, _col):
         it = self.tree_store.get_iter(path)
         if it is None:
             return
         if self.tree_store.get_value(it, 3):  # is_file
-            self._send_select(self.tree_store.get_value(it, 2))
+            self._send_select(self.tree_store.get_value(it, 2), play=True)
         else:
             if self.tree_view.row_expanded(path):
                 self.tree_view.collapse_row(path)
             else:
                 self.tree_view.expand_row(path, False)
 
+    def _on_download_selected(self, *_args):
+        idx = self._get_selected_file_index()
+        if idx is not None:
+            self._send_select(idx, play=False)
+
     def _on_play_selected(self, *_args):
         idx = self._get_selected_file_index()
         if idx is not None:
-            self._send_select(idx)
+            self._send_select(idx, play=True)
 
     def _on_launch_without_subs(self, *_args):
         proc = self.proc
@@ -751,15 +764,18 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         except Exception as exc:
             self._set_status(f"Error: {exc}", "status-error")
 
-    def _send_select(self, index: int):
+    def _send_select(self, index: int, play: bool = True):
         proc = self.proc
         if proc is None or proc.stdin is None:
             return
         self.launch_no_sub_btn.set_visible(False)
         try:
-            proc.stdin.write(json.dumps({"select": int(index)}) + "\n")
+            proc.stdin.write(json.dumps({"select": int(index), "play": bool(play)}) + "\n")
             proc.stdin.flush()
-            self._set_status("Starting selected video…", "status-active")
+            if play:
+                self._set_status("Starting selected video…", "status-active")
+            else:
+                self._set_status("Starting download…", "status-active")
         except Exception as exc:
             self._set_status(f"Error: {exc}", "status-error")
             self._append_log(f"Error selecting file: {exc}")
@@ -878,6 +894,13 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                 preview = ", ".join(names[:3])
                 extra = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
                 self._append_log(f"Loaded subtitles (default: {names[0]}): {preview}{extra}")
+        elif kind == "downloading":
+            self.launch_no_sub_btn.set_visible(False)
+            fname = evt.get("file", "")
+            sub_count = int(evt.get("subCount", 0))
+            sub_note = f" + {sub_count} sub" if sub_count == 1 else (f" + {sub_count} subs" if sub_count > 1 else "")
+            self._set_status(f"Downloading: {fname}", "status-active")
+            self._append_log(f"Downloading to cache: {fname}{sub_note}")
         elif kind == "playing":
             self.launch_no_sub_btn.set_visible(False)
             player = evt.get("player", "vlc").upper()
