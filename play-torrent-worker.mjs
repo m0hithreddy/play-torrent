@@ -703,7 +703,7 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false, needs
     let useMprisOpenUri = false;
     if (player === "vlc") {
       try {
-        execFileSync("gdbus", ["--version"], { stdio: "ignore" });
+        execFileSync("which", ["gdbus"], { stdio: "ignore" });
         useMprisOpenUri = true;
       } catch {
         args.push(url);
