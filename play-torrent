@@ -747,6 +747,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         tree_scroll = Gtk.ScrolledWindow()
         tree_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        tree_scroll.set_overlay_scrolling(False)
         tree_scroll.set_size_request(-1, 150)
         tree_scroll.add_css_class("tree-card")
 
@@ -782,9 +783,10 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         col_size = Gtk.TreeViewColumn("Size")
         cell_size = Gtk.CellRendererText()
         cell_size.set_property("xalign", 1.0)
+        cell_size.set_property("xpad", 8)
         col_size.pack_start(cell_size, False)
         col_size.add_attribute(cell_size, "text", 1)
-        col_size.set_min_width(72)
+        col_size.set_min_width(82)
         self.tree_view.append_column(col_size)
 
         sel = self.tree_view.get_selection()
@@ -1070,44 +1072,79 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             card.append(hdr)
 
             if group["files"]:
+                # Build nested directory tree inside each torrent card
+                root_node = {"folders": {}, "files": []}
+                group_prefix = group["name"].replace("\\", "/").strip("/")
                 for f in group["files"]:
-                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                    row.add_css_class("queue-row")
-                    row.set_margin_start(8)
+                    rel = f["rel_path"].replace("\\", "/").strip("/")
+                    if rel.startswith(group_prefix + "/"):
+                        rel = rel[len(group_prefix) + 1 :]
+                    parts = [p for p in rel.split("/") if p]
+                    node = root_node
+                    for folder_name in parts[:-1]:
+                        node = node["folders"].setdefault(
+                            folder_name, {"folders": {}, "files": []}
+                        )
+                    node["files"].append((parts[-1] if parts else os.path.basename(f["full_path"]), f))
 
-                    name_lbl = Gtk.Label(label=os.path.basename(f["full_path"]), xalign=0)
-                    name_lbl.add_css_class("queue-name")
-                    name_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
-                    name_lbl.set_tooltip_text(f["rel_path"])
-                    name_lbl.set_hexpand(True)
+                def render_node(node, depth=0):
+                    for folder_name in sorted(node["folders"].keys(), key=str.lower):
+                        frow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                        frow.set_margin_start(8 + depth * 18)
+                        frow.set_margin_top(2)
+                        ficon = Gtk.Image.new_from_icon_name("folder-symbolic")
+                        ficon.set_pixel_size(14)
+                        flbl = Gtk.Label(label=folder_name, xalign=0)
+                        flbl.add_css_class("section-label")
+                        frow.append(ficon)
+                        frow.append(flbl)
+                        card.append(frow)
+                        render_node(node["folders"][folder_name], depth + 1)
 
-                    st_lbl = Gtk.Label(label=f["status"], xalign=1)
-                    if f["status"] == "Complete":
-                        st_lbl.add_css_class("cache-status-done")
-                    elif f["status"].startswith("Partial"):
-                        st_lbl.add_css_class("cache-status-partial")
-                    else:
-                        st_lbl.add_css_class("cache-status-other")
+                    for display_name, f in sorted(node["files"], key=lambda pair: pair[0].lower()):
+                        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                        row.add_css_class("queue-row")
+                        row.set_margin_start(8 + depth * 18)
 
-                    fsz_txt = (
-                        f"{fmt_bytes(f['disk_bytes'])} / {fmt_bytes(f['expected'])}"
-                        if f["expected"] > 0 and f["status"].startswith("Partial")
-                        else fmt_bytes(f["disk_bytes"])
-                    )
-                    fsz_lbl = Gtk.Label(label=fsz_txt, xalign=1)
-                    fsz_lbl.add_css_class("queue-size")
+                        file_icon = Gtk.Image.new_from_icon_name("video-x-generic-symbolic")
+                        file_icon.set_pixel_size(14)
 
-                    rm_btn = Gtk.Button(label="✕")
-                    rm_btn.add_css_class("queue-icon-btn")
-                    rm_btn.add_css_class("queue-rm-btn")
-                    rm_btn.set_tooltip_text("Delete this file only")
-                    rm_btn.connect("clicked", lambda _b, fp=f["full_path"]: self._delete_single_cache_file(fp))
+                        name_lbl = Gtk.Label(label=display_name, xalign=0)
+                        name_lbl.add_css_class("queue-name")
+                        name_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                        name_lbl.set_tooltip_text(f["rel_path"])
+                        name_lbl.set_hexpand(True)
 
-                    row.append(name_lbl)
-                    row.append(st_lbl)
-                    row.append(fsz_lbl)
-                    row.append(rm_btn)
-                    card.append(row)
+                        st_lbl = Gtk.Label(label=f["status"], xalign=1)
+                        if f["status"] == "Complete":
+                            st_lbl.add_css_class("cache-status-done")
+                        elif f["status"].startswith("Partial"):
+                            st_lbl.add_css_class("cache-status-partial")
+                        else:
+                            st_lbl.add_css_class("cache-status-other")
+
+                        fsz_txt = (
+                            f"{fmt_bytes(f['disk_bytes'])} / {fmt_bytes(f['expected'])}"
+                            if f["expected"] > 0 and f["status"].startswith("Partial")
+                            else fmt_bytes(f["disk_bytes"])
+                        )
+                        fsz_lbl = Gtk.Label(label=fsz_txt, xalign=1)
+                        fsz_lbl.add_css_class("queue-size")
+
+                        rm_btn = Gtk.Button(label="✕")
+                        rm_btn.add_css_class("queue-icon-btn")
+                        rm_btn.add_css_class("queue-rm-btn")
+                        rm_btn.set_tooltip_text("Delete this file only")
+                        rm_btn.connect("clicked", lambda _b, fp=f["full_path"]: self._delete_single_cache_file(fp))
+
+                        row.append(file_icon)
+                        row.append(name_lbl)
+                        row.append(st_lbl)
+                        row.append(fsz_lbl)
+                        row.append(rm_btn)
+                        card.append(row)
+
+                render_node(root_node, 0)
             else:
                 meta_only = Gtk.Label(label="Metadata cached (no downloaded files on disk)", xalign=0)
                 meta_only.add_css_class("drop-subtitle")
