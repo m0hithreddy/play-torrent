@@ -660,20 +660,16 @@ client.add(target, { path: outDir }, (torrent) => {
     emit({ event: "done", name: doneTarget.name });
   });
 
-  if (candidates.length === 1) {
-    startStreaming(torrent, candidates[0].file);
-  } else {
-    waitingForSelection = true;
-    try {
-      if (typeof torrent.pause === "function") torrent.pause();
-    } catch {}
-    emit({
-      event: "files",
-      files: candidates.map(({ file, index }) => ({
-        index,
-        path: file.path,
-        length: file.length,
-      })),
-    });
-  }
+  waitingForSelection = true;
+  try {
+    if (typeof torrent.pause === "function") torrent.pause();
+  } catch {}
+  emit({
+    event: "files",
+    files: candidates.map(({ file, index }) => ({
+      index,
+      path: file.path,
+      length: file.length,
+    })),
+  });
 });

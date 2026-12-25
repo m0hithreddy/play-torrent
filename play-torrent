@@ -194,7 +194,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         if initial_target:
             self.target_entry.set_text(normalize_target(initial_target))
-            self._set_status("Ready to stream. Click Play.", "status-idle")
+            self._set_status("Ready to load. Click Load.", "status-idle")
 
     def _build_ui(self):
         outer_scroll = Gtk.ScrolledWindow()
@@ -287,7 +287,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         # Action buttons
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.play_btn = Gtk.Button(label="▶  Play")
+        self.play_btn = Gtk.Button(label="Load")
         self.play_btn.add_css_class("play-btn")
         self.play_btn.set_hexpand(True)
         self.play_btn.connect("clicked", self._on_play)
@@ -563,7 +563,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         current = normalize_target(entry.get_text())
         if current != self._active_target:
             self._stop_stream(clear_ui=True)
-            self._set_status("New target entered. Click Play.", "status-idle")
+            self._set_status("New target entered. Click Load.", "status-idle")
 
     def _on_drop(self, _target, value, _x, _y):
         self.drop_zone.remove_css_class("drag-active")
@@ -858,8 +858,10 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         elif kind == "files":
             files = evt.get("files", [])
             self._populate_file_tree(files)
-            self._set_status(f"Found {len(files)} videos — choose one below (paused)", "status-active")
-            self._append_log(f"Multiple videos detected ({len(files)}). Swarm paused until selection.")
+            count = len(files)
+            noun = "video" if count == 1 else "videos"
+            self._set_status(f"Found {count} {noun} — select one below (paused)", "status-active")
+            self._append_log(f"Found {count} {noun}. Swarm paused until selection.")
         elif kind == "subtitle_timeout":
             count = int(evt.get("count", 1))
             label = "subtitle" if count == 1 else "subtitles"
@@ -1002,7 +1004,7 @@ class PlayTorrentApp(Gtk.Application):
         if not self.win:
             self.win = PlayTorrentWindow(self, initial_target=initial)
         elif initial:
-            self.win._load_new_target(initial, "Ready to stream. Click Play.")
+            self.win._load_new_target(initial, "Ready to load. Click Load.")
         self.win.present()
         return 0
 
