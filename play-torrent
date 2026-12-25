@@ -1255,6 +1255,17 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                         row.append(mini_bar)
                         row.append(st_lbl)
                         row.append(fsz_lbl)
+                        ext = os.path.splitext(f["full_path"])[1].lower()
+                        is_video = ext in {".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".ts", ".wmv"}
+                        if f["status"] == "Complete" and is_video:
+                            play_btn = Gtk.Button(label="▶")
+                            play_btn.add_css_class("cache-load-btn")
+                            play_btn.set_tooltip_text("Play locally (no torrent reload)")
+                            play_btn.connect(
+                                "clicked",
+                                lambda _b, fp=f["full_path"], g=group: self._play_local_cached_file(fp, g),
+                            )
+                            row.append(play_btn)
                         row.append(rm_btn)
                         body_box.append(row)
 
@@ -1269,6 +1280,55 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             expander.set_child(body_scroll)
             card.append(expander)
             self._cache_list_box.append(card)
+
+    def _play_local_cached_file(self, full_path: str, group: dict):
+        if not os.path.isfile(full_path):
+            self._refresh_cache_view()
+            return
+        player = self.player_combo.get_active_id() or "vlc"
+        sub_exts = {".srt", ".vtt", ".ass", ".sub"}
+        stem = os.path.splitext(os.path.basename(full_path))[0].lower()
+        file_dir = os.path.dirname(full_path)
+        subs = []
+        for f in group.get("files", []):
+            fp = f["full_path"]
+            if os.path.splitext(fp)[1].lower() not in sub_exts or not os.path.isfile(fp):
+                continue
+            sub_dir = os.path.dirname(fp)
+            sub_stem = os.path.splitext(os.path.basename(fp))[0].lower()
+            if (
+                sub_stem == stem
+                or sub_stem.startswith(stem + ".")
+                or sub_dir == file_dir
+                or os.path.basename(sub_dir).lower() in {"subs", "subtitles"}
+            ):
+                subs.append(fp)
+
+        def sub_score(p):
+            s = p.lower()
+            is_eng = any(tok in s for tok in ("english", ".en.", ".eng.", "_en_", "_eng_"))
+            return 0 if is_eng else 1
+
+        subs.sort(key=lambda p: (sub_score(p), p.lower()))
+
+        try:
+            if player == "mpv":
+                cmd = ["mpv", "--really-quiet", "--loop=no"]
+                for sp in subs[:8]:
+                    cmd.append(f"--sub-file={sp}")
+                cmd.append(full_path)
+                subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                cmd = ["vlc", "--play-and-exit", "--quiet"]
+                if subs:
+                    cmd.append(f"--sub-file={subs[0]}")
+                    if len(subs) > 1:
+                        extras = "#".join("file://" + s for s in subs[1:8])
+                        cmd.append(f"--input-slave={extras}")
+                cmd.append(full_path)
+                subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception as exc:
+            self._append_log(f"Failed to launch {player}: {exc}")
 
     def _load_cached_torrent(self, meta_path: str):
         self._load_new_target(meta_path, "Loaded cached torrent. Click Load.")
