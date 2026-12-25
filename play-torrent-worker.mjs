@@ -4,15 +4,61 @@
  * - Emits one JSON object per line on stdout (no ANSI/TUI redraws).
  * - For multi-video torrents, waits for {"select": <index>} on stdin.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 
-const WEBTORRENT_INDEX =
-  "/home/m0hithreddy/.nvm/versions/node/v22.21.0/lib/node_modules/webtorrent-cli/node_modules/webtorrent/index.js";
+async function loadWebTorrent() {
+  // 1. Direct ESM resolution (local node_modules or NODE_PATH)
+  try {
+    const mod = await import("webtorrent");
+    return mod.default || mod;
+  } catch {}
+
+  const candidates = [];
+
+  // 2. Global npm prefix
+  try {
+    const globalRoot = execFileSync("npm", ["root", "-g"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (globalRoot) {
+      candidates.push(
+        path.join(globalRoot, "webtorrent", "index.js"),
+        path.join(globalRoot, "webtorrent-cli", "node_modules", "webtorrent", "index.js")
+      );
+    }
+  } catch {}
+
+  // 3. Fallback: scan ~/.nvm versions (newest first)
+  const nvmDir = path.join(os.homedir(), ".nvm", "versions", "node");
+  if (fs.existsSync(nvmDir)) {
+    const versions = fs.readdirSync(nvmDir).sort().reverse();
+    for (const ver of versions) {
+      const base = path.join(nvmDir, ver, "lib", "node_modules");
+      candidates.push(
+        path.join(base, "webtorrent", "index.js"),
+        path.join(base, "webtorrent-cli", "node_modules", "webtorrent", "index.js")
+      );
+    }
+  }
+
+  for (const file of candidates) {
+    if (fs.existsSync(file)) {
+      const mod = await import(pathToFileURL(file).href);
+      return mod.default || mod;
+    }
+  }
+
+  throw new Error(
+    "Could not locate the 'webtorrent' library. Install webtorrent or webtorrent-cli globally."
+  );
+}
 
 const [, , target, player = "vlc", subtitle = "", uploadLimitArg = ""] = process.argv;
 
@@ -25,7 +71,13 @@ if (!target) {
   process.exit(1);
 }
 
-const { default: WebTorrent } = await import(pathToFileURL(WEBTORRENT_INDEX).href);
+let WebTorrent;
+try {
+  WebTorrent = await loadWebTorrent();
+} catch (err) {
+  emit({ event: "error", message: err?.message || String(err) });
+  process.exit(1);
+}
 
 const uploadLimit =
   uploadLimitArg && /^\d+$/.test(uploadLimitArg)

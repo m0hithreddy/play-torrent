@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Minimal native GTK 4 app for streaming torrents via WebTorrent."""
 
+import glob
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,9 +18,22 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-NODE_BIN = "/home/m0hithreddy/.nvm/versions/node/v22.21.0/bin"
-NODE_EXE = os.path.join(NODE_BIN, "node")
-WORKER_JS = "/home/m0hithreddy/.local/bin/play-torrent-worker.mjs"
+WORKER_JS = os.path.expanduser("~/.local/bin/play-torrent-worker.mjs")
+
+
+def find_node():
+    """Locate node on PATH, under ~/.nvm, or standard system locations."""
+    found = shutil.which("node")
+    if found:
+        return found
+    nvm_nodes = sorted(
+        glob.glob(os.path.expanduser("~/.nvm/versions/node/*/bin/node")),
+        reverse=True,
+    )
+    for candidate in nvm_nodes + ["/usr/local/bin/node", "/usr/bin/node"]:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 LIGHT_CSS = b"""
 window {
@@ -734,11 +749,18 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._set_status("Upload limit must be a number (kB/s).", "status-error")
             return
 
+        node_exe = find_node()
+        if not node_exe:
+            self._set_status("Error: Node.js not found. Install Node.js first.", "status-error")
+            self._append_log("Error: Node.js executable not found.")
+            return
+
+        node_bin = os.path.dirname(node_exe)
         player = self.player_combo.get_active_id() or "vlc"
-        cmd = [NODE_EXE, WORKER_JS, target, player, self.subtitle_path, up_limit]
+        cmd = [node_exe, WORKER_JS, target, player, self.subtitle_path, up_limit]
 
         env = os.environ.copy()
-        env["PATH"] = f"{NODE_BIN}:{env.get('PATH', '')}"
+        env["PATH"] = f"{node_bin}:{env.get('PATH', '')}"
 
         try:
             self.proc = subprocess.Popen(

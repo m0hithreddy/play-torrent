@@ -14,7 +14,7 @@ A lightweight native GTK 4 desktop app for streaming torrents and magnet links d
 
 ## Requirements
 - Linux with Python 3, GTK 4 (`python3-gi`), and `vlc` or `mpv`
-- Node.js + `webtorrent-cli` installed (currently resolved from nvm path in `play-torrent` and `play-torrent-worker.mjs`)
+- Node.js + `webtorrent` (or `webtorrent-cli`) installed globally (resolved dynamically from `PATH`, `npm root -g`, or `~/.nvm`)
 
 ## Files
 - `play-torrent` — GTK 4 GUI application
