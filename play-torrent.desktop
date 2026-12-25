@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Play Torrent
+Comment=Drop a .torrent file or paste a magnet link to stream in VLC or mpv
+Exec=/home/m0hithreddy/.local/bin/play-torrent %u
+Icon=/home/m0hithreddy/.local/share/icons/play-torrent.svg
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=application/x-bittorrent;x-scheme-handler/magnet;
+Keywords=play;torrent;stream;vlc;mpv;magnet;webtorrent;
+StartupWMClass=play-torrent

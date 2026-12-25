@@ -1,0 +1,948 @@
+#!/usr/bin/env python3
+"""Minimal native GTK 4 app for streaming torrents via WebTorrent."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import unquote, urlparse
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+
+NODE_BIN = "/home/m0hithreddy/.nvm/versions/node/v22.21.0/bin"
+NODE_EXE = os.path.join(NODE_BIN, "node")
+WORKER_JS = "/home/m0hithreddy/.local/bin/play-torrent-worker.mjs"
+
+LIGHT_CSS = b"""
+window {
+    background-color: #f8fafc;
+    color: #0f172a;
+}
+.drop-zone {
+    background-color: #ffffff;
+    border: 2px dashed #cbd5e1;
+    border-radius: 14px;
+    padding: 24px 20px;
+}
+.drop-zone.drag-active {
+    background-color: #eff6ff;
+    border-color: #2563eb;
+}
+.drop-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #1e293b;
+}
+.drop-subtitle {
+    font-size: 12px;
+    color: #64748b;
+}
+.section-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+}
+.status-card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 12px 14px;
+}
+.status-text {
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+}
+.status-idle { color: #64748b; }
+.status-active { color: #1d4ed8; }
+.status-done { color: #15803d; }
+.status-error { color: #dc2626; }
+.stat-pill {
+    font-family: monospace;
+    font-size: 11px;
+    color: #475569;
+    background-color: #f1f5f9;
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+.log-scroll {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+.log-view, .log-view text {
+    background-color: #ffffff;
+    color: #475569;
+    font-family: monospace;
+    font-size: 11px;
+}
+.tree-card {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+}
+.tree-view {
+    background-color: #ffffff;
+    color: #1e293b;
+    font-size: 12px;
+}
+.tree-view:selected {
+    background-color: #dbeafe;
+    color: #1e3a8a;
+}
+progressbar trough {
+    background-color: #e2e8f0;
+    border-radius: 6px;
+    min-height: 8px;
+}
+progressbar progress {
+    background-color: #2563eb;
+    border-radius: 6px;
+    min-height: 8px;
+}
+.play-btn {
+    background: #2563eb;
+    color: #ffffff;
+    font-weight: 600;
+    border-radius: 10px;
+    padding: 10px 22px;
+    border: none;
+}
+.play-btn:hover { background: #1d4ed8; }
+.stop-btn {
+    background: #fee2e2;
+    color: #b91c1c;
+    font-weight: 600;
+    border-radius: 10px;
+    padding: 10px 18px;
+    border: 1px solid #fecaca;
+}
+.stop-btn:hover { background: #fecaca; }
+.secondary-btn {
+    background: #ffffff;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 12px;
+}
+.secondary-btn:hover { background: #f1f5f9; }
+entry {
+    background-color: #ffffff;
+    color: #0f172a;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+entry:focus-within { border-color: #2563eb; }
+"""
+
+
+def normalize_target(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("file://"):
+        return unquote(urlparse(raw).path)
+    return raw
+
+
+def fmt_bytes(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024
+    return f"{n:.1f} TB"
+
+
+class PlayTorrentWindow(Gtk.ApplicationWindow):
+    def __init__(self, app: Gtk.Application, initial_target: str = ""):
+        super().__init__(application=app, title="Play Torrent")
+        self.set_size_request(640, -1)
+        self.set_default_size(640, 620)
+        self.set_resizable(True)
+
+        self.proc = None
+        self.subtitle_path = ""
+        self._active_target = ""
+        self._suppress_entry_signal = False
+        self._native_dialog = None
+
+        self._build_ui()
+        self.connect("close-request", self._on_close)
+
+        if initial_target:
+            self.target_entry.set_text(normalize_target(initial_target))
+            self._set_status("Ready to stream. Click Play.", "status-idle")
+
+    def _build_ui(self):
+        outer_scroll = Gtk.ScrolledWindow()
+        outer_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        outer_scroll.set_propagate_natural_height(True)
+        outer_scroll.set_max_content_height(720)
+        self.set_child(outer_scroll)
+        self._outer_scroll = outer_scroll
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_margin_top(16)
+        root.set_margin_bottom(16)
+        root.set_margin_start(18)
+        root.set_margin_end(18)
+        outer_scroll.set_child(root)
+        self._root = root
+
+        # Header
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label="Play Torrent", xalign=0)
+        title.add_css_class("drop-title")
+        subtitle = Gtk.Label(label="Drop a .torrent file or paste a magnet link", xalign=0)
+        subtitle.add_css_class("drop-subtitle")
+        title_box.append(title)
+        title_box.append(subtitle)
+        root.append(title_box)
+
+        # Drag & drop zone
+        self.drop_zone = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.drop_zone.add_css_class("drop-zone")
+        drop_icon = Gtk.Image.new_from_icon_name("document-open-symbolic")
+        drop_icon.set_pixel_size(28)
+        drop_label = Gtk.Label(label="Drop .torrent file or magnet link here")
+        drop_label.add_css_class("drop-title")
+
+        browse_btn = Gtk.Button(label="Browse .torrent file…")
+        browse_btn.add_css_class("secondary-btn")
+        browse_btn.set_halign(Gtk.Align.CENTER)
+        browse_btn.connect("clicked", self._on_browse_torrent)
+
+        self.drop_zone.append(drop_icon)
+        self.drop_zone.append(drop_label)
+        self.drop_zone.append(browse_btn)
+        root.append(self.drop_zone)
+
+        self._setup_drop_target(self.drop_zone)
+        self._setup_drop_target(root)
+
+        # Magnet / path entry
+        self.target_entry = Gtk.Entry()
+        self.target_entry.set_placeholder_text("magnet:?xt=urn:btih:... or path to .torrent")
+        self.target_entry.connect("activate", self._on_play)
+        self.target_entry.connect("changed", self._on_target_changed)
+        root.append(self.target_entry)
+
+        # Options row
+        opts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+
+        player_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        player_lbl = Gtk.Label(label="Player")
+        player_lbl.add_css_class("section-label")
+        self.player_combo = Gtk.ComboBoxText()
+        self.player_combo.append("vlc", "VLC")
+        self.player_combo.append("mpv", "mpv")
+        self.player_combo.set_active_id("vlc")
+        player_box.append(player_lbl)
+        player_box.append(self.player_combo)
+        opts.append(player_box)
+
+        self.sub_btn = Gtk.Button(label="Subtitles")
+        self.sub_btn.add_css_class("secondary-btn")
+        self.sub_btn.set_tooltip_text("Optional .srt subtitle file")
+        self.sub_btn.connect("clicked", self._on_browse_subtitle)
+        opts.append(self.sub_btn)
+
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        opts.append(spacer)
+
+        up_lbl = Gtk.Label(label="Up limit")
+        up_lbl.add_css_class("section-label")
+        self.upload_entry = Gtk.Entry()
+        self.upload_entry.set_placeholder_text("kB/s")
+        self.upload_entry.set_width_chars(6)
+        self.upload_entry.set_tooltip_text("Optional max upload speed in kB/s")
+        opts.append(up_lbl)
+        opts.append(self.upload_entry)
+
+        root.append(opts)
+
+        # Action buttons
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.play_btn = Gtk.Button(label="▶  Play")
+        self.play_btn.add_css_class("play-btn")
+        self.play_btn.set_hexpand(True)
+        self.play_btn.connect("clicked", self._on_play)
+
+        self.stop_btn = Gtk.Button(label="■  Stop")
+        self.stop_btn.add_css_class("stop-btn")
+        self.stop_btn.set_sensitive(False)
+        self.stop_btn.connect("clicked", lambda *_: self._stop_stream())
+
+        actions.append(self.play_btn)
+        actions.append(self.stop_btn)
+        root.append(actions)
+
+        # Structured status card (zero flickering)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        card.add_css_class("status-card")
+
+        self.status_label = Gtk.Label(label="Idle", xalign=0)
+        self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status_label.set_single_line_mode(True)
+        self.status_label.add_css_class("status-text")
+        self.status_label.add_css_class("status-idle")
+        card.append(self.status_label)
+
+        self.progress_bar = Gtk.ProgressBar()
+        self.progress_bar.set_fraction(0.0)
+        card.append(self.progress_bar)
+
+        stats_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.down_pill = Gtk.Label(label="↓ 0 B/s")
+        self.down_pill.set_width_chars(12)
+        self.down_pill.set_xalign(0.5)
+        self.down_pill.add_css_class("stat-pill")
+        self.up_pill = Gtk.Label(label="↑ 0 B/s")
+        self.up_pill.set_width_chars(12)
+        self.up_pill.set_xalign(0.5)
+        self.up_pill.add_css_class("stat-pill")
+        self.peers_pill = Gtk.Label(label="0 peers")
+        self.peers_pill.set_width_chars(9)
+        self.peers_pill.set_xalign(0.5)
+        self.peers_pill.add_css_class("stat-pill")
+        self.size_pill = Gtk.Label(label="0%")
+        self.size_pill.set_width_chars(24)
+        self.size_pill.set_xalign(0.5)
+        self.size_pill.add_css_class("stat-pill")
+        self.size_pill.set_hexpand(True)
+        self.size_pill.set_halign(Gtk.Align.END)
+
+        stats_row.append(self.down_pill)
+        stats_row.append(self.up_pill)
+        stats_row.append(self.peers_pill)
+        stats_row.append(self.size_pill)
+        card.append(stats_row)
+
+        root.append(card)
+
+        # Bottom container: stays vertical normally; splits into 2 columns
+        # (files left | Log + Peers stacked right) ONLY on wide screens with multi-file tree
+        self.bottom_split = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.bottom_split.set_homogeneous(False)
+        root.append(self.bottom_split)
+
+        self.inspect_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.inspect_col.set_hexpand(True)
+
+        # Inline directory tree (only shown for multi-video torrents)
+        self.tree_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.tree_box.set_visible(False)
+        self.tree_box.set_hexpand(True)
+
+        tree_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tree_lbl = Gtk.Label(label="Select a video to stream", xalign=0)
+        tree_lbl.add_css_class("section-label")
+        tree_lbl.set_hexpand(True)
+        self.play_sel_btn = Gtk.Button(label="Play selected")
+        self.play_sel_btn.add_css_class("secondary-btn")
+        self.play_sel_btn.set_sensitive(False)
+        self.play_sel_btn.connect("clicked", self._on_play_selected)
+        tree_header.append(tree_lbl)
+        tree_header.append(self.play_sel_btn)
+        self.tree_box.append(tree_header)
+
+        tree_scroll = Gtk.ScrolledWindow()
+        tree_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        tree_scroll.set_size_request(-1, 150)
+        tree_scroll.add_css_class("tree-card")
+
+        # columns: name, size, file_index (-1 for folders), is_file, icon_name
+        self.tree_store = Gtk.TreeStore(str, str, int, bool, str)
+        self.tree_view = Gtk.TreeView(model=self.tree_store)
+        self.tree_view.set_headers_visible(False)
+        self.tree_view.add_css_class("tree-view")
+        self.tree_view.connect("row-activated", self._on_tree_row_activated)
+
+        col_name = Gtk.TreeViewColumn("File")
+        cell_icon = Gtk.CellRendererPixbuf()
+        cell_text = Gtk.CellRendererText()
+        cell_text.set_property("ellipsize", Pango.EllipsizeMode.MIDDLE)
+        col_name.pack_start(cell_icon, False)
+        col_name.pack_start(cell_text, True)
+        col_name.add_attribute(cell_icon, "icon-name", 4)
+        col_name.add_attribute(cell_text, "text", 0)
+        col_name.set_expand(True)
+        self.tree_view.append_column(col_name)
+
+        col_size = Gtk.TreeViewColumn("Size")
+        cell_size = Gtk.CellRendererText()
+        cell_size.set_property("xalign", 1.0)
+        col_size.pack_start(cell_size, False)
+        col_size.add_attribute(cell_size, "text", 1)
+        self.tree_view.append_column(col_size)
+
+        sel = self.tree_view.get_selection()
+        sel.connect("changed", self._on_tree_selection_changed)
+
+        tree_scroll.set_child(self.tree_view)
+        self.tree_box.append(tree_scroll)
+        self._tree_scroll = tree_scroll
+        self.bottom_split.append(self.tree_box)
+        self.bottom_split.append(self.inspect_col)
+
+        # Collapsible timestamped event log (minimal by default, zero flicker)
+        expander = Gtk.Expander(label="Log")
+        expander.set_expanded(False)
+        self._log_expander = expander
+
+        log_scroll = Gtk.ScrolledWindow()
+        log_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        log_scroll.set_size_request(-1, 100)
+        log_scroll.set_margin_top(6)
+        log_scroll.add_css_class("log-scroll")
+
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_cursor_visible(False)
+        self.log_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log_view.set_left_margin(10)
+        self.log_view.set_right_margin(10)
+        self.log_view.set_top_margin(8)
+        self.log_view.set_bottom_margin(8)
+        self.log_view.add_css_class("log-view")
+        self.log_buffer = self.log_view.get_buffer()
+        self._log_scroll = log_scroll
+
+        log_scroll.set_child(self.log_view)
+        expander.set_child(log_scroll)
+        self.inspect_col.append(expander)
+
+        # Collapsible live peers table (mirrors webtorrent-cli's UTPOUT/WEBSEED/WEBRTC view)
+        self.peers_expander = Gtk.Expander(label="Peers (0)")
+        self.peers_expander.set_expanded(False)
+
+        peers_scroll = Gtk.ScrolledWindow()
+        peers_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        peers_scroll.set_size_request(-1, 110)
+        peers_scroll.set_margin_top(6)
+        peers_scroll.add_css_class("log-scroll")
+        self._peers_scroll = peers_scroll
+
+        self.peers_view = Gtk.TextView()
+        self.peers_view.set_editable(False)
+        self.peers_view.set_cursor_visible(False)
+        self.peers_view.set_wrap_mode(Gtk.WrapMode.NONE)
+        self.peers_view.set_left_margin(10)
+        self.peers_view.set_right_margin(10)
+        self.peers_view.set_top_margin(8)
+        self.peers_view.set_bottom_margin(8)
+        self.peers_view.add_css_class("log-view")
+        self.peers_buffer = self.peers_view.get_buffer()
+
+        peers_scroll.set_child(self.peers_view)
+        self.peers_expander.set_child(peers_scroll)
+        self.inspect_col.append(self.peers_expander)
+
+        # Responsive watcher:
+        # - wide/maximized: auto-expand Log & Peers
+        # - compact/unmaximized: auto-collapse Log & Peers
+        # - bottom 2-col split (files left | Log + Peers right): wide AND multi-file tree visible
+        self._is_wide_state = False
+        self._is_split_layout = False
+        self.connect("notify::maximized", lambda *_: self._apply_responsive_layout())
+        self._log_expander.connect("notify::expanded", lambda *_: self._sync_expander_vexpand())
+        self.peers_expander.connect("notify::expanded", lambda *_: self._sync_expander_vexpand())
+        GLib.timeout_add(250, self._poll_responsive_layout)
+
+    def _sync_expander_vexpand(self):
+        wide = self.is_maximized() or self.get_width() >= 920
+        log_exp = self._log_expander.get_expanded()
+        peers_exp = self.peers_expander.get_expanded()
+        self._log_expander.set_vexpand(wide and log_exp)
+        self._log_scroll.set_vexpand(wide and log_exp)
+        self.peers_expander.set_vexpand(wide and peers_exp)
+        self._peers_scroll.set_vexpand(wide and peers_exp)
+
+    def _poll_responsive_layout(self):
+        self._apply_responsive_layout()
+        return True
+
+    def _apply_responsive_layout(self):
+        wide = self.is_maximized() or self.get_width() >= 920
+        if wide != self._is_wide_state:
+            self._is_wide_state = wide
+            self._log_expander.set_expanded(wide)
+            self.peers_expander.set_expanded(wide)
+
+        # Let bottom containers expand vertically to fill all remaining space when wide
+        for w in (
+            self.bottom_split,
+            self.inspect_col,
+            self.tree_box,
+            self._tree_scroll,
+        ):
+            w.set_vexpand(wide)
+        self._sync_expander_vexpand()
+
+        split = wide and self.tree_box.get_visible()
+        if split == self._is_split_layout:
+            return
+        self._is_split_layout = split
+        if split:
+            self.bottom_split.set_orientation(Gtk.Orientation.HORIZONTAL)
+            self.bottom_split.set_spacing(18)
+            self._tree_scroll.set_size_request(-1, 220)
+            self._log_scroll.set_size_request(-1, 120)
+            self._peers_scroll.set_size_request(-1, 120)
+            self._outer_scroll.set_max_content_height(1080)
+        else:
+            self.bottom_split.set_orientation(Gtk.Orientation.VERTICAL)
+            self.bottom_split.set_spacing(12)
+            self._tree_scroll.set_size_request(-1, 150)
+            self._log_scroll.set_size_request(-1, 100)
+            self._peers_scroll.set_size_request(-1, 110)
+            self._outer_scroll.set_max_content_height(720)
+
+    def _setup_drop_target(self, widget):
+        drop = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop.set_gtypes([Gio.File, str])
+        drop.connect("enter", self._on_drag_enter)
+        drop.connect("leave", self._on_drag_leave)
+        drop.connect("drop", self._on_drop)
+        widget.add_controller(drop)
+
+    def _on_drag_enter(self, *_args):
+        self.drop_zone.add_css_class("drag-active")
+        return Gdk.DragAction.COPY
+
+    def _on_drag_leave(self, *_args):
+        self.drop_zone.remove_css_class("drag-active")
+
+    def _load_new_target(self, raw_target: str, status_msg: str):
+        normalized = normalize_target(raw_target)
+        if self.proc is not None:
+            self._stop_stream(clear_ui=True)
+        self._suppress_entry_signal = True
+        self.target_entry.set_text(normalized)
+        self._suppress_entry_signal = False
+        self._active_target = ""
+        self._set_status(status_msg, "status-idle")
+
+    def _on_target_changed(self, entry):
+        if self._suppress_entry_signal or self.proc is None:
+            return
+        current = normalize_target(entry.get_text())
+        if current != self._active_target:
+            self._stop_stream(clear_ui=True)
+            self._set_status("New target entered. Click Play.", "status-idle")
+
+    def _on_drop(self, _target, value, _x, _y):
+        self.drop_zone.remove_css_class("drag-active")
+        if isinstance(value, Gio.File):
+            path = value.get_path() or value.get_uri()
+            self._load_new_target(path, f"Loaded: {os.path.basename(path)}")
+            return True
+        if isinstance(value, str) and value.strip():
+            self._load_new_target(value, "Loaded dropped link.")
+            return True
+        return False
+
+    def _on_browse_torrent(self, *_args):
+        dialog = Gtk.FileChooserNative.new(
+            "Select .torrent file",
+            self,
+            Gtk.FileChooserAction.OPEN,
+            "Open",
+            "Cancel",
+        )
+        filt = Gtk.FileFilter()
+        filt.set_name("Torrent files (*.torrent)")
+        filt.add_pattern("*.torrent")
+        dialog.add_filter(filt)
+
+        all_filt = Gtk.FileFilter()
+        all_filt.set_name("All files")
+        all_filt.add_pattern("*")
+        dialog.add_filter(all_filt)
+
+        def on_response(dlg, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                gfile = dlg.get_file()
+                if gfile and gfile.get_path():
+                    self._load_new_target(
+                        gfile.get_path(),
+                        f"Loaded: {os.path.basename(gfile.get_path())}",
+                    )
+            self._native_dialog = None
+
+        self._native_dialog = dialog
+        dialog.connect("response", on_response)
+        dialog.show()
+
+    def _on_browse_subtitle(self, *_args):
+        dialog = Gtk.FileChooserNative.new(
+            "Select subtitle file",
+            self,
+            Gtk.FileChooserAction.OPEN,
+            "Select",
+            "Clear",
+        )
+        filt = Gtk.FileFilter()
+        filt.set_name("Subtitles (*.srt, *.vtt, *.ass)")
+        filt.add_pattern("*.srt")
+        filt.add_pattern("*.vtt")
+        filt.add_pattern("*.ass")
+        dialog.add_filter(filt)
+
+        def on_response(dlg, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                gfile = dlg.get_file()
+                if gfile and gfile.get_path():
+                    self.subtitle_path = gfile.get_path()
+                    name = os.path.basename(self.subtitle_path)
+                    if len(name) > 16:
+                        name = name[:14] + "…"
+                    self.sub_btn.set_label(name)
+            elif response == Gtk.ResponseType.CANCEL:
+                self.subtitle_path = ""
+                self.sub_btn.set_label("Subtitles")
+            self._native_dialog = None
+
+        self._native_dialog = dialog
+        dialog.connect("response", on_response)
+        dialog.show()
+
+    def _set_status(self, text: str, css_class: str = "status-idle"):
+        self.status_label.set_text(text)
+        for cls in ("status-idle", "status-active", "status-done", "status-error"):
+            self.status_label.remove_css_class(cls)
+        self.status_label.add_css_class(css_class)
+
+    def _clear_log(self):
+        self.log_buffer.set_text("")
+
+    def _append_log(self, msg: str):
+        ts = time.strftime("%H:%M:%S")
+        line = f"[{ts}] {msg}"
+        end_iter = self.log_buffer.get_end_iter()
+        prefix = "\n" if self.log_buffer.get_char_count() > 0 else ""
+        self.log_buffer.insert(end_iter, prefix + line)
+        adj = self._log_scroll.get_vadjustment()
+        if adj:
+            adj.set_value(adj.get_upper() - adj.get_page_size())
+
+    def _reset_stats(self):
+        self.progress_bar.set_fraction(0.0)
+        self.down_pill.set_text("↓ 0 B/s")
+        self.up_pill.set_text("↑ 0 B/s")
+        self.peers_pill.set_text("0 peers")
+        self.size_pill.set_text("0%")
+        self.peers_expander.set_label("Peers (0)")
+        self.peers_buffer.set_text("")
+
+    def _set_running_ui(self, running: bool):
+        self.play_btn.set_sensitive(not running)
+        self.stop_btn.set_sensitive(running)
+
+    def _populate_file_tree(self, files: list):
+        self.tree_store.clear()
+        folder_iters = {}
+        sorted_files = sorted(files, key=lambda f: f.get("path", "").lower())
+
+        for entry in sorted_files:
+            rel_path = entry.get("path", "").replace("\\", "/").strip("/")
+            parts = [p for p in rel_path.split("/") if p]
+            if not parts:
+                continue
+            parent = None
+            for i, part in enumerate(parts[:-1]):
+                key = "/".join(parts[: i + 1])
+                if key not in folder_iters:
+                    folder_iters[key] = self.tree_store.append(
+                        parent, [part, "", -1, False, "folder-symbolic"]
+                    )
+                parent = folder_iters[key]
+            self.tree_store.append(
+                parent,
+                [
+                    parts[-1],
+                    fmt_bytes(entry.get("length", 0)),
+                    int(entry.get("index", -1)),
+                    True,
+                    "video-x-generic-symbolic",
+                ],
+            )
+
+        self.tree_view.expand_all()
+        self.play_sel_btn.set_sensitive(False)
+        self.tree_box.set_visible(True)
+        self._apply_responsive_layout()
+
+    def _get_selected_file_index(self):
+        model, it = self.tree_view.get_selection().get_selected()
+        if it is None:
+            return None
+        if model.get_value(it, 3):  # is_file
+            return model.get_value(it, 2)
+        return None
+
+    def _on_tree_selection_changed(self, *_args):
+        self.play_sel_btn.set_sensitive(self._get_selected_file_index() is not None)
+
+    def _on_tree_row_activated(self, _view, path, _col):
+        it = self.tree_store.get_iter(path)
+        if it is None:
+            return
+        if self.tree_store.get_value(it, 3):  # is_file
+            self._send_select(self.tree_store.get_value(it, 2))
+        else:
+            if self.tree_view.row_expanded(path):
+                self.tree_view.collapse_row(path)
+            else:
+                self.tree_view.expand_row(path, False)
+
+    def _on_play_selected(self, *_args):
+        idx = self._get_selected_file_index()
+        if idx is not None:
+            self._send_select(idx)
+
+    def _send_select(self, index: int):
+        proc = self.proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.write(json.dumps({"select": int(index)}) + "\n")
+            proc.stdin.flush()
+            self._set_status("Starting selected video…", "status-active")
+        except Exception as exc:
+            self._set_status(f"Error: {exc}", "status-error")
+            self._append_log(f"Error selecting file: {exc}")
+
+    def _on_play(self, *_args):
+        if self.proc is not None:
+            return
+
+        target = normalize_target(self.target_entry.get_text())
+        if not target:
+            self._set_status("Drop a .torrent file or paste a magnet link first.", "status-error")
+            return
+
+        up_limit = self.upload_entry.get_text().strip()
+        if up_limit and not up_limit.isdigit():
+            self._set_status("Upload limit must be a number (kB/s).", "status-error")
+            return
+
+        player = self.player_combo.get_active_id() or "vlc"
+        cmd = [NODE_EXE, WORKER_JS, target, player, self.subtitle_path, up_limit]
+
+        env = os.environ.copy()
+        env["PATH"] = f"{NODE_BIN}:{env.get('PATH', '')}"
+
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                env=env,
+                start_new_session=True,
+            )
+        except Exception as exc:
+            self.proc = None
+            self._set_status(f"Failed to launch: {exc}", "status-error")
+            return
+
+        self._active_target = target
+        self.tree_box.set_visible(False)
+        self.tree_store.clear()
+        self._apply_responsive_layout()
+        self._clear_log()
+        self._reset_stats()
+        self._set_running_ui(True)
+        self._set_status("Fetching torrent metadata…", "status-active")
+        self._append_log(f"Starting stream in {player.upper()}" + (f" (up limit: {up_limit} kB/s)" if up_limit else ""))
+
+        threading.Thread(target=self._watch_worker, args=(self.proc,), daemon=True).start()
+
+    def _watch_worker(self, proc: subprocess.Popen):
+        last_error = ""
+        try:
+            if proc.stdout:
+                for raw in proc.stdout:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    try:
+                        evt = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if evt.get("event") == "error":
+                        last_error = evt.get("message", "Unknown error")
+                    GLib.idle_add(self._handle_event, evt)
+        finally:
+            stderr_text = ""
+            if proc.stderr:
+                try:
+                    stderr_text = proc.stderr.read().strip()
+                except Exception:
+                    pass
+            code = proc.wait()
+            GLib.idle_add(self._on_process_exit, proc, code, last_error or stderr_text)
+
+    def _handle_event(self, evt: dict):
+        kind = evt.get("event")
+        if kind == "status":
+            msg = evt.get("message", "Working…")
+            self._set_status(msg, "status-active")
+            self._append_log(msg)
+        elif kind == "ready":
+            name = evt.get("name", "torrent")
+            total = fmt_bytes(evt.get("total", 0))
+            self._set_status(f"Found: {name}", "status-active")
+            self._append_log(f"Found: {name} ({total})")
+        elif kind == "files":
+            files = evt.get("files", [])
+            self._populate_file_tree(files)
+            self._set_status(f"Found {len(files)} videos — choose one below (paused)", "status-active")
+            self._append_log(f"Multiple videos detected ({len(files)}). Swarm paused until selection.")
+        elif kind == "playing":
+            player = evt.get("player", "vlc").upper()
+            fname = evt.get("file", "")
+            self._set_status(f"Playing in {player}: {fname}", "status-active")
+            self._append_log(f"Streaming to {player}: {fname}")
+        elif kind == "stats":
+            prog = max(0.0, min(1.0, float(evt.get("progress", 0.0))))
+            self.progress_bar.set_fraction(prog)
+            self.down_pill.set_text(f"↓ {fmt_bytes(evt.get('down', 0))}/s")
+            self.up_pill.set_text(f"↑ {fmt_bytes(evt.get('up', 0))}/s")
+            peers = int(evt.get("peers", 0))
+            self.peers_pill.set_text(f"{peers} peer" if peers == 1 else f"{peers} peers")
+            pct = prog * 100
+            downloaded = fmt_bytes(evt.get("downloaded", 0))
+            total = fmt_bytes(evt.get("total", 0))
+            self.size_pill.set_text(f"{downloaded} / {total} ({pct:.1f}%)")
+            peer_list = evt.get("peerList") or []
+            self.peers_expander.set_label(f"Peers ({peers})")
+            if self.peers_expander.get_expanded():
+                lines = [
+                    f"{p['type']:<8} {p['addr']:<22} {fmt_bytes(p['downloaded']):>9}  ↓{fmt_bytes(p['down']):>9}/s  ↑{fmt_bytes(p['up']):>9}/s"
+                    for p in peer_list
+                ]
+                self.peers_buffer.set_text(
+                    "\n".join(lines) if lines else "No active peers."
+                )
+        elif kind == "done":
+            self.progress_bar.set_fraction(1.0)
+            self.down_pill.set_text("↓ 0 B/s")
+            self.up_pill.set_text("↑ 0 B/s")
+            self._set_status(f"Downloaded: {evt.get('name', '')} (swarm paused)", "status-done")
+            self._append_log("Download complete — swarm paused, playback continues locally.")
+        elif kind == "player_closed":
+            self._append_log(f"{evt.get('player', 'Player').upper()} closed.")
+        elif kind == "stopped":
+            self._append_log("Stream stopped.")
+        elif kind == "error":
+            msg = evt.get("message", "Unknown error")
+            self._set_status(f"Error: {msg}", "status-error")
+            self._append_log(f"Error: {msg}")
+
+    def _on_process_exit(self, proc: subprocess.Popen, code: int, error_msg: str):
+        if self.proc is not proc:
+            return
+        self.proc = None
+        self._set_running_ui(False)
+        if code in (0, -signal.SIGTERM, -signal.SIGINT, 143, 130):
+            if "Error:" not in self.status_label.get_text():
+                self._set_status("Stopped.", "status-idle")
+        else:
+            meaningful = [
+                ln.strip()
+                for ln in (error_msg or "").splitlines()
+                if ln.strip() and not ln.strip().startswith("Node.js ")
+            ]
+            msg = (meaningful[0] if meaningful else f"Exited ({code})")[:140]
+            self._set_status(f"Error: {msg}", "status-error")
+            self._append_log(f"Error: {msg}")
+
+    def _stop_stream(self, clear_ui: bool = False):
+        proc = self.proc
+        if proc is None:
+            return
+        self.proc = None
+        self._active_target = ""
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except Exception:
+            proc.terminate()
+        self._set_running_ui(False)
+        self.down_pill.set_text("↓ 0 B/s")
+        self.up_pill.set_text("↑ 0 B/s")
+        self.peers_pill.set_text("0 peers")
+        self.peers_expander.set_label("Peers (0)")
+        self.peers_buffer.set_text("No active peers.")
+        if clear_ui:
+            self.tree_box.set_visible(False)
+            self.tree_store.clear()
+            self._apply_responsive_layout()
+            self._reset_stats()
+            self._clear_log()
+        else:
+            self._set_status("Stopped.", "status-idle")
+            self._append_log("Stream stopped.")
+
+    def _on_close(self, *_args):
+        self._stop_stream()
+        return False
+
+
+class PlayTorrentApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(
+            application_id="com.local.playtorrent",
+            flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+        )
+        self.win = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        settings = Gtk.Settings.get_default()
+        if settings:
+            settings.set_property("gtk-application-prefer-dark-theme", False)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(LIGHT_CSS)
+        display = Gdk.Display.get_default()
+        if display:
+            Gtk.StyleContext.add_provider_for_display(
+                display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
+
+    def do_activate(self):
+        if not self.win:
+            self.win = PlayTorrentWindow(self)
+        self.win.present()
+
+    def do_command_line(self, command_line):
+        args = command_line.get_arguments()[1:]
+        initial = args[0] if args else ""
+        if not self.win:
+            self.win = PlayTorrentWindow(self, initial_target=initial)
+        elif initial:
+            self.win._load_new_target(initial, "Ready to stream. Click Play.")
+        self.win.present()
+        return 0
+
+
+def main():
+    app = PlayTorrentApp()
+    sys.exit(app.run(sys.argv))
+
+
+if __name__ == "__main__":
+    main()
