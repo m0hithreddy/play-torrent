@@ -787,6 +787,11 @@ rl.on("line", (line) => {
       stopAllPreserveQueue(activeTorrent);
       return;
     }
+    if (cmd.resume_queue && activeTorrent) {
+      pausedByUser = false;
+      reconcileScheduler(activeTorrent);
+      return;
+    }
     if (cmd.queue_clear && activeTorrent) {
       downloadQueue = [];
       emit({ event: "status", message: "Download queue cleared." });
