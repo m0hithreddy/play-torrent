@@ -530,6 +530,45 @@ async function startPlayback(torrent, index) {
   }
 }
 
+function openVlcUriViaMpris(vlcPid, uri, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const candidates = [
+      `org.mpris.MediaPlayer2.vlc.instance${vlcPid}`,
+      "org.mpris.MediaPlayer2.vlc",
+    ];
+    const attempt = () => {
+      for (const dest of candidates) {
+        try {
+          execFileSync(
+            "gdbus",
+            [
+              "call",
+              "--session",
+              "--dest",
+              dest,
+              "--object-path",
+              "/org/mpris/MediaPlayer2",
+              "--method",
+              "org.mpris.MediaPlayer2.Player.OpenUri",
+              uri,
+            ],
+            { stdio: "ignore", timeout: 1000 }
+          );
+          resolve(true);
+          return;
+        } catch {}
+      }
+      if (Date.now() < deadline) {
+        setTimeout(attempt, 180);
+      } else {
+        resolve(false);
+      }
+    };
+    setTimeout(attempt, 250);
+  });
+}
+
 function getMimeType(fileName) {
   const ext = path.extname(fileName || "").toLowerCase();
   const map = {
@@ -656,12 +695,33 @@ function launchPlayer(file, index, subPaths, mySession, fromLocal = false, needs
           args.push(`--input-slave=${extras}`);
         }
       }
-      args.push(url);
+      // Do NOT pass url on CLI: launching VLC bare lets it emit MPRIS CanPlay: true
+      // before playback starts, fixing KDE Connect's greyed-out Play/Pause button.
     }
 
     const bin = player === "mpv" ? "mpv" : "vlc";
+    let useMprisOpenUri = false;
+    if (player === "vlc") {
+      try {
+        execFileSync("gdbus", ["--version"], { stdio: "ignore" });
+        useMprisOpenUri = true;
+      } catch {
+        args.push(url);
+      }
+    }
+
     const proc = spawn(bin, args, { stdio: "ignore" });
     playerProc = proc;
+    if (useMprisOpenUri) {
+      openVlcUriViaMpris(proc.pid, url).then((ok) => {
+        if (!ok && playerProc === proc) {
+          emit({
+            event: "status",
+            message: "Could not send stream URL to VLC via MPRIS — check VLC D-Bus setting.",
+          });
+        }
+      });
+    }
     proc.on("error", (err) => {
       emit({ event: "error", message: `Failed to launch ${bin}: ${err.message}` });
     });
