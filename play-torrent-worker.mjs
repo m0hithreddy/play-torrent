@@ -395,14 +395,7 @@ async function startStreaming(torrent, file) {
         }
         args.push(url);
       } else {
-        args = [
-          "--play-and-exit",
-          "--quiet",
-          "--extraintf",
-          "rc",
-          "--rc-unix",
-          ipcSocketPath,
-        ];
+        args = ["--play-and-exit", "--quiet"];
         if (subPaths.length > 0) {
           args.push(`--sub-file=${subPaths[0]}`);
           if (subPaths.length > 1) {
@@ -460,15 +453,22 @@ async function startStreaming(torrent, file) {
     downloadFileToDisk(sf, 120000).then(async (subPath) => {
       if (!subPath || mySession !== streamSessionId) return;
       readySubPaths[idx] = subPath;
-      if (launched && ipcSocketPath) {
-        const selectNow = injectedCount === 0 && readySubPaths.filter(Boolean).length === 1;
-        const ok = await injectSubtitleLive(ipcSocketPath, player, subPath, selectNow);
-        if (ok) {
-          injectedCount += 1;
+      if (launched) {
+        if (player === "mpv" && ipcSocketPath) {
+          const selectNow = injectedCount === 0 && readySubPaths.filter(Boolean).length === 1;
+          const ok = await injectSubtitleLive(ipcSocketPath, player, subPath, selectNow);
+          if (ok) {
+            injectedCount += 1;
+            emit({
+              event: "subtitle_added_live",
+              file: path.basename(subPath),
+              player,
+            });
+          }
+        } else {
           emit({
-            event: "subtitle_added_live",
-            file: path.basename(subPath),
-            player,
+            event: "status",
+            message: `Subtitle ready: ${subPath} (VLC: Subtitle → Add Subtitle File…)`,
           });
         }
       }
