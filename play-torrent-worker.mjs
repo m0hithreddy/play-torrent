@@ -244,13 +244,18 @@ async function startStreaming(torrent, file) {
       message: `Loading ${matchedSubs.length} subtitle${matchedSubs.length === 1 ? "" : "s"}…`,
     });
     const results = await Promise.all(
-      matchedSubs.slice(0, 8).map((sf) => downloadFileToDisk(sf, 4500))
+      matchedSubs.slice(0, 8).map((sf) => downloadFileToDisk(sf, 8000))
     );
     subPaths = results.filter(Boolean);
     if (subPaths.length > 0) {
       emit({
         event: "subtitles",
         files: subPaths.map((p) => path.basename(p)),
+      });
+    } else {
+      emit({
+        event: "status",
+        message: "Subtitle download timed out — playing without sidecar subtitles.",
       });
     }
   }
