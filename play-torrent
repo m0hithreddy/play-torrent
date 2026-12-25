@@ -1266,6 +1266,15 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
                                 lambda _b, fp=f["full_path"], g=group: self._play_local_cached_file(fp, g),
                             )
                             row.append(play_btn)
+
+                            dbl = Gtk.GestureClick()
+                            dbl.connect(
+                                "pressed",
+                                lambda _g, n_press, _x, _y, fp=f["full_path"], grp=group: (
+                                    self._play_local_cached_file(fp, grp) if n_press == 2 else None
+                                ),
+                            )
+                            row.add_controller(dbl)
                         row.append(rm_btn)
                         body_box.append(row)
 
