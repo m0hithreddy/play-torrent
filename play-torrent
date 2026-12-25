@@ -98,6 +98,39 @@ window {
 .status-active { color: #1d4ed8; }
 .status-done { color: #15803d; }
 .status-error { color: #dc2626; }
+.info-btn button {
+    background: transparent;
+    border: none;
+    border-radius: 999px;
+    padding: 2px 6px;
+    min-width: 22px;
+    min-height: 22px;
+    color: #64748b;
+}
+.info-btn button:hover {
+    background: #f1f5f9;
+    color: #1e293b;
+}
+.legend-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0f172a;
+}
+.legend-label {
+    font-size: 12px;
+    color: #334155;
+}
+.legend-popover > contents {
+    background-color: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+.swatch-grey { background-color: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 999px; min-width: 11px; min-height: 11px; }
+.swatch-lblue { background-color: #93c5fd; border-radius: 999px; min-width: 11px; min-height: 11px; }
+.swatch-blue { background-color: #2563eb; border-radius: 999px; min-width: 11px; min-height: 11px; }
+.swatch-amber { background-color: #f59e0b; border-radius: 3px; min-width: 11px; min-height: 11px; }
+.swatch-green { background-color: #16a34a; border-radius: 999px; min-width: 11px; min-height: 11px; }
 .stat-pill {
     font-family: monospace;
     font-size: 11px;
@@ -339,6 +372,42 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.launch_no_sub_btn.connect("clicked", self._on_launch_without_subs)
         status_header.append(self.launch_no_sub_btn)
 
+        # Info icon popover showing colored piece-map legend
+        info_btn = Gtk.MenuButton()
+        info_btn.set_icon_name("dialog-information-symbolic")
+        info_btn.set_has_frame(False)
+        info_btn.set_tooltip_text("Piece map legend")
+        info_btn.add_css_class("info-btn")
+
+        legend_pop = Gtk.Popover()
+        legend_pop.add_css_class("legend-popover")
+        legend_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        legend_hdr = Gtk.Label(label="Piece map legend", xalign=0)
+        legend_hdr.add_css_class("legend-title")
+        legend_hdr.set_margin_bottom(2)
+        legend_box.append(legend_hdr)
+
+        for css_cls, desc in (
+            ("swatch-grey", "Not downloaded yet"),
+            ("swatch-lblue", "Partially downloaded"),
+            ("swatch-blue", "Fully downloaded"),
+            ("swatch-amber", "Current seek / stream position"),
+            ("swatch-green", "Download complete (100%)"),
+        ):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            swatch = Gtk.Box()
+            swatch.add_css_class(css_cls)
+            swatch.set_valign(Gtk.Align.CENTER)
+            lbl = Gtk.Label(label=desc, xalign=0)
+            lbl.add_css_class("legend-label")
+            row.append(swatch)
+            row.append(lbl)
+            legend_box.append(row)
+
+        legend_pop.set_child(legend_box)
+        info_btn.set_popover(legend_pop)
+        status_header.append(info_btn)
+
         card.append(status_header)
 
         self._piece_map = []
@@ -350,14 +419,6 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.progress_bar.set_content_height(10)
         self.progress_bar.set_hexpand(True)
         self.progress_bar.set_draw_func(self._draw_piece_map)
-        self.progress_bar.set_tooltip_text(
-            "Piece map legend:\n"
-            "• Grey — Not downloaded yet\n"
-            "• Light blue — Partially downloaded\n"
-            "• Blue — Fully downloaded\n"
-            "• Amber — Current seek / stream position\n"
-            "• Green — Download complete (100%)"
-        )
         card.append(self.progress_bar)
 
         stats_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
