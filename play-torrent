@@ -593,8 +593,9 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self._outer_scroll = outer_scroll
 
         cache_page = self._build_cache_page()
-        self.main_stack.add_titled(cache_page, "cache", "Cache")
+        self._cache_stack_page = self.main_stack.add_titled(cache_page, "cache", "Cache")
         self.main_stack.connect("notify::visible-child-name", self._on_tab_changed)
+        GLib.idle_add(self._update_cache_tab_label)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         root.set_margin_top(10)
@@ -1085,6 +1086,15 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         dlg.connect("response", on_resp)
         dlg.present()
 
+    def _update_cache_tab_label(self, total_bytes=None):
+        if total_bytes is None:
+            total_bytes = sum(g["disk_bytes"] for g in scan_cache_entries())
+        if total_bytes > 0:
+            self._cache_stack_page.set_title(f"Cache ({fmt_bytes(total_bytes)})")
+        else:
+            self._cache_stack_page.set_title("Cache")
+        return False
+
     def _refresh_cache_view(self):
         child = self._cache_list_box.get_first_child()
         while child is not None:
@@ -1094,6 +1104,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         groups = scan_cache_entries()
         grand_total = sum(g["disk_bytes"] for g in groups)
+        self._update_cache_tab_label(grand_total)
         self._cache_total_lbl.set_text(
             f"Cache used: {fmt_bytes(grand_total)} ({len(groups)} "
             + ("torrent)" if len(groups) == 1 else "torrents)")
@@ -1999,6 +2010,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self.up_pill.set_text("↑ 0 B/s")
             self._set_status(f"Downloaded: {evt.get('name', '')}", "status-done")
             self._append_log(f"Download complete: {evt.get('name', '')}")
+            GLib.idle_add(self._update_cache_tab_label)
         elif kind == "player_closed":
             self._append_log(f"{evt.get('player', 'Player').upper()} closed.")
         elif kind == "stopped":
