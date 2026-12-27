@@ -98,4 +98,22 @@ sed "s|__HOME__|$HOME|g" "$REPO_DIR/play-torrent.desktop" > "$APP_DIR/play-torre
 chmod +x "$BIN_DIR/play-torrent" "$BIN_DIR/play-torrent-worker.mjs"
 update-desktop-database "$APP_DIR" 2>/dev/null || true
 
-echo "Installed Play Torrent successfully."
+cat <<'EOF'
+Installed Play Torrent successfully.
+
+Optional tip — Custom DNS (AdGuard DNS):
+  If your ISP filters tracker domains or you want ad-blocking DNS, you can
+  configure AdGuard DNS via NetworkManager (usually no sudo needed):
+
+  1. Find your active connection name:
+     nmcli -t -f NAME,TYPE,DEVICE connection show --active
+
+  2. Set AdGuard DNS (replace "Wired connection 1" with your connection name):
+     nmcli connection modify "Wired connection 1" ipv4.dns "94.140.14.14 94.140.15.15" ipv4.ignore-auto-dns yes
+     nmcli connection up "Wired connection 1"
+     resolvectl flush-caches
+
+  3. Revert back to automatic DHCP DNS anytime:
+     nmcli connection modify "Wired connection 1" ipv4.dns "" ipv4.ignore-auto-dns no
+     nmcli connection up "Wired connection 1"
+EOF
