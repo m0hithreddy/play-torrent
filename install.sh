@@ -17,19 +17,29 @@ if command -v python3 >/dev/null 2>&1; then
   fi
 fi
 
-# 3. Node.js (PATH or ~/.nvm)
+# 3. Node.js >= 18 (prefer ~/.nvm over outdated system node)
 NODE_BIN=""
-if command -v node >/dev/null 2>&1; then
-  NODE_BIN="$(command -v node)"
-else
-  for candidate in "$HOME"/.nvm/versions/node/*/bin/node; do
-    if [[ -x "$candidate" ]]; then
-      NODE_BIN="$candidate"
-    fi
-  done
+check_node_ver() {
+  local bin="$1"
+  [[ -x "$bin" ]] || return 1
+  local major
+  major="$("$bin" -p "process.versions.node.split('.')[0]" 2>/dev/null || true)"
+  [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 18 ))
+}
+
+for candidate in $(ls -1d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -r); do
+  if check_node_ver "$candidate"; then
+    NODE_BIN="$candidate"
+    break
+  fi
+done
+if [[ -z "$NODE_BIN" ]] && command -v node >/dev/null 2>&1; then
+  if check_node_ver "$(command -v node)"; then
+    NODE_BIN="$(command -v node)"
+  fi
 fi
 if [[ -z "$NODE_BIN" ]]; then
-  MISSING+=("Node.js (https://nodejs.org or nvm)")
+  MISSING+=("Node.js >= 18 (https://nodejs.org or nvm)")
 fi
 
 # 4. webtorrent library (via webtorrent or webtorrent-cli)

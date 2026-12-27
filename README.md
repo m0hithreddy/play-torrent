@@ -1,29 +1,54 @@
 # Play Torrent
 
-A lightweight native GTK 4 desktop app for streaming torrents and magnet links directly into **VLC** or **mpv** using `webtorrent`.
+A lightweight native **GTK 4** desktop app for streaming and downloading torrents and magnet links directly into **VLC** or **mpv** using `webtorrent`.
 
 ## Features
-- Drag-and-drop `.torrent` files or paste `magnet:` links
-- Registers in the GNOME app launcher and as an handler for `.torrent` / `magnet:`
-- Multi-video torrents show an inline directory tree — nothing downloads until you select a file
-- Automatic swarm pause when idle (awaiting selection) or once the active video hits 100%
-- Structured JSON worker (no ANSI scraping / flickering)
-- Progress bar, fixed-width speed/peer stats, collapsible timestamped Log and live Peers table
-- Responsive layout: compact 1-column stack, auto-expanding Log/Peers when maximized, and 2-column bottom split (`Files` | `Log` + `Peers`) on wide screens with multi-file torrents
-- Optional subtitle file (`.srt`, `.vtt`, `.ass`) and upload speed cap (kB/s)
+- **Unified `Load` flow** — drag-and-drop a `.torrent` file, paste a `magnet:` link, or open links straight from your browser. Every torrent fetches metadata, pauses the swarm immediately, and shows its full directory tree before downloading a single byte.
+- **Metadata caching** — immutable `.torrent` metadata is cached in `~/.cache/play-torrent/.meta/` by infohash for instant repeat loads.
+- **FIFO sequential download queue** — queue multiple files (`Download`), promote/demote/remove/clear them in the **`Queue (N)`** panel, with active playback always getting full bandwidth priority.
+- **Real-time piece-map progress bar** — shows downloaded, partial, missing, and seek/stream positions (`ⓘ` colored legend popover).
+- **Auto sidecar subtitles** — detects `.srt` / `.vtt` / `.ass` / `.sub` files (English default, multi-language supported), offers a manual **Launch without subtitles** button on slow fetches, and hot-injects late subtitles live (mpv IPC / VLC HTTP).
+- **Top-level `Cache` manager** — live tab size (`Cache (2.4 GB)`), grouped by torrent name with nested folder tree, accurate partial % from allocated disk blocks, direct local play (`▶` or double-click), per-file delete, per-torrent full wipe (including `.meta`), and `Clear All`.
+- **Responsive light UI** — compact 1-column stack normally, auto-expanding Log/Peers when maximized, 50/50 split (`Files` | `Queue` + `Log` + `Peers`) on wide screens.
+- **KDE Connect / MPRIS friendly** — launches VLC bare and sends the stream URL via `OpenUri` so Play/Pause stays in sync.
+- **Smart Stop / Resume** — `Stop` pauses playback and swarm while preserving your queue, turning into `Resume` until cleared.
+- **GNOME integration** — registers in the app launcher and as a handler for `.torrent` files and `magnet:` links.
 
 ## Requirements
-- Linux with Python 3, GTK 4 (`python3-gi`), and `vlc` or `mpv`
-- Node.js + `webtorrent` (or `webtorrent-cli`) installed globally (resolved dynamically from `PATH`, `npm root -g`, or `~/.nvm`)
-
-## Files
-- `play-torrent` — GTK 4 GUI application
-- `play-torrent-worker.mjs` — WebTorrent Node worker emitting JSON events on stdout
-- `play-torrent.desktop` — GNOME launcher entry and MIME handler
-- `play-torrent.svg` — Application icon
-- `install.sh` — Copies files into `~/.local/` and refreshes the desktop database
+- Linux with **Python 3** (stdlib only) and **GTK 4** (`python3-gi`, `gir1.2-gtk-4.0`)
+- **Node.js ≥ 18** + **`webtorrent`** (or `webtorrent-cli`) installed globally (resolved dynamically from `PATH`, `npm root -g`, or `~/.nvm`)
+- **VLC** and/or **mpv**
+- Optional: `desktop-file-utils` (`update-desktop-database`) and `gdbus` (for VLC MPRIS `OpenUri` support)
 
 ## Install
+`install.sh` verifies all required dependencies first, copies files into `~/.local/`, and refreshes your desktop database (no `sudo` required):
+
 ```bash
 ./install.sh
 ```
+
+> **Note:** On Ubuntu/Debian, installing `webtorrent-cli` with `npm` may hit a broken `ip-set` preinstall script (`only-allow pnpm`). If so:
+> ```bash
+> npm install -g webtorrent-cli --ignore-scripts
+> cd "$(npm root -g)/webtorrent-cli/node_modules/node-datachannel" && npm run install
+> ```
+
+## Uninstall
+```bash
+rm -f ~/.local/bin/play-torrent ~/.local/bin/play-torrent-worker.mjs \
+      ~/.local/share/applications/play-torrent.desktop \
+      ~/.local/share/icons/play-torrent.svg
+update-desktop-database ~/.local/share/applications 2>/dev/null || true
+# Optional: remove downloaded cache and metadata
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/play-torrent"
+```
+
+## Files
+- `play-torrent` — GTK 4 GUI application
+- `play-torrent-worker.mjs` — WebTorrent Node worker emitting structured JSON events
+- `play-torrent.desktop` — GNOME launcher entry and MIME handler template
+- `play-torrent.svg` — Application icon
+- `install.sh` — Dependency checker and user-space installer
+
+## License
+[MIT](LICENSE)
