@@ -2,6 +2,8 @@
 
 A lightweight native **GTK 4** desktop app for streaming and downloading torrents and magnet links directly into **VLC** or **mpv** using `webtorrent`.
 
+![Play Torrent streaming Big Buck Bunny in VLC](docs/screenshots/01-streaming-vlc.png)
+
 ## Features
 - **Unified `Load` flow** — drag-and-drop a `.torrent` file, paste a `magnet:` link, or open links straight from your browser. Every torrent fetches metadata, pauses the swarm immediately, and shows its full directory tree before downloading a single byte.
 - **Metadata caching** — immutable `.torrent` metadata is cached in `~/.cache/play-torrent/.meta/` by infohash for instant repeat loads.
@@ -13,6 +15,17 @@ A lightweight native **GTK 4** desktop app for streaming and downloading torrent
 - **KDE Connect / MPRIS friendly** — launches VLC bare and sends the stream URL via `OpenUri` so Play/Pause stays in sync.
 - **Smart Stop / Resume** — `Stop` pauses playback and swarm while preserving your queue, turning into `Resume` until cleared.
 - **GNOME integration** — registers in the app launcher and as a handler for `.torrent` files and `magnet:` links.
+
+## Screenshots
+
+### Open magnet links directly from your browser
+![Open Play Torrent dialog from Chrome](docs/screenshots/02-browser-open.png)
+
+### Multi-file tree, sequential download queue & live peers
+![Multi-file directory tree with sequential Queue and live Peers](docs/screenshots/03-multi-file-queue.png)
+
+### Top-level Cache manager
+![Cache manager with accordions, progress bars, and direct local playback](docs/screenshots/04-cache-manager.png)
 
 ## Requirements
 - Linux with **Python 3** (stdlib only) and **GTK 4** (`python3-gi`, `gir1.2-gtk-4.0`)
