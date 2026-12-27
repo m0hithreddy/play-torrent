@@ -1038,12 +1038,11 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self._cache_total_lbl.set_hexpand(True)
 
         refresh_btn = Gtk.Button(label="Refresh")
-        refresh_btn.add_css_class("secondary-btn")
+        refresh_btn.add_css_class("cache-load-btn")
         refresh_btn.connect("clicked", lambda *_: self._refresh_cache_view())
 
         clear_all_btn = Gtk.Button(label="Clear All")
-        clear_all_btn.add_css_class("queue-icon-btn")
-        clear_all_btn.add_css_class("queue-rm-btn")
+        clear_all_btn.add_css_class("cache-del-btn")
         clear_all_btn.set_margin_start(4)
         clear_all_btn.connect("clicked", self._on_cache_clear_all)
 
