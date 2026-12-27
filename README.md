@@ -50,5 +50,10 @@ rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/play-torrent"
 - `play-torrent.svg` — Application icon
 - `install.sh` — Dependency checker and user-space installer
 
+## Contributing & Support
+This is a personal project built primarily for my own workflow, so GitHub Issues are disabled. I'll mainly be working on fixes and enhancements that matter to my own use case.
+
+You are very welcome to **fork** this repository and customize, improve, or maintain your own version under the [MIT License](LICENSE).
+
 ## License
 [MIT](LICENSE)
