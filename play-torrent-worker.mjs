@@ -1069,6 +1069,73 @@ client.add(addSource, addOpts, (torrent) => {
   });
   emitQueueState(torrent);
 
+function computeFileSwarmHealth(torrent, file) {
+  const wires = torrent.wires || [];
+  if (!file || !torrent.pieceLength || !file.length) {
+    return { seeders: 0, leechers: 0, availability: 0, peerInfo: new Map() };
+  }
+  const pieceLen = torrent.pieceLength;
+  const startPiece = Math.floor((file.offset || 0) / pieceLen);
+  const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / pieceLen);
+  const totalPieces = Math.max(1, endPiece - startPiece + 1);
+  const localBf = torrent.bitfield;
+
+  // Track which pieces exist across local client + all connected peers
+  const covered = new Uint8Array(totalPieces);
+  let coveredCount = 0;
+  if (localBf && typeof localBf.get === "function") {
+    for (let i = 0; i < totalPieces; i++) {
+      if (localBf.get(startPiece + i)) {
+        covered[i] = 1;
+        coveredCount++;
+      }
+    }
+  }
+
+  let seeders = 0;
+  let leechers = 0;
+  let hasWebSeed = false;
+  const peerInfo = new Map();
+
+  for (const w of wires) {
+    const wType = (w.type || "").toLowerCase();
+    if (wType === "webseed") {
+      hasWebSeed = true;
+      seeders++;
+      peerInfo.set(w, { role: "S", peerPct: 100 });
+      continue;
+    }
+
+    const pp = w.peerPieces;
+    let have = 0;
+    if (pp && typeof pp.get === "function") {
+      for (let i = 0; i < totalPieces; i++) {
+        if (pp.get(startPiece + i)) {
+          have++;
+          if (!covered[i]) {
+            covered[i] = 1;
+            coveredCount++;
+          }
+        }
+      }
+    }
+    const pct = Math.round((have / totalPieces) * 100);
+    if (have >= totalPieces) {
+      seeders++;
+      peerInfo.set(w, { role: "S", peerPct: 100 });
+    } else {
+      leechers++;
+      peerInfo.set(w, { role: "L", peerPct: pct });
+    }
+  }
+
+  const availability = hasWebSeed
+    ? 100
+    : Math.round((coveredCount / totalPieces) * 1000) / 10;
+
+  return { seeders, leechers, availability, peerInfo };
+}
+
   statsTimer = setInterval(() => {
     reconcileScheduler(torrent);
 
@@ -1085,15 +1152,24 @@ client.add(addSource, addOpts, (torrent) => {
         : 0;
     const isActive = activeDownloadIndex !== null && !pausedByUser;
 
+    const health = isActive && targetFile
+      ? computeFileSwarmHealth(torrent, targetFile)
+      : { seeders: 0, leechers: 0, availability: displayIdx !== null && completedIndices.has(displayIdx) ? 100 : 0, peerInfo: new Map() };
+
     const peersList = !isActive
       ? []
-      : (torrent.wires || []).slice(0, 50).map((w) => ({
-          type: (w.type || "peer").toUpperCase(),
-          addr: w.remoteAddress ? `${w.remoteAddress}:${w.remotePort || 0}` : "webseed",
-          downloaded: w.downloaded || 0,
-          down: typeof w.downloadSpeed === "function" ? w.downloadSpeed() : 0,
-          up: typeof w.uploadSpeed === "function" ? w.uploadSpeed() : 0,
-        }));
+      : (torrent.wires || []).slice(0, 50).map((w) => {
+          const info = health.peerInfo.get(w) || { role: "L", peerPct: 0 };
+          return {
+            type: (w.type || "peer").toUpperCase(),
+            role: info.role,
+            peerPct: info.peerPct,
+            addr: w.remoteAddress ? `${w.remoteAddress}:${w.remotePort || 0}` : "webseed",
+            downloaded: w.downloaded || 0,
+            down: typeof w.downloadSpeed === "function" ? w.downloadSpeed() : 0,
+            up: typeof w.uploadSpeed === "function" ? w.uploadSpeed() : 0,
+          };
+        });
 
     const isComplete = displayIdx !== null && completedIndices.has(displayIdx);
     const pieceMap =
@@ -1109,6 +1185,9 @@ client.add(addSource, addOpts, (torrent) => {
       down: isActive ? torrent.downloadSpeed : 0,
       up: isActive ? torrent.uploadSpeed : 0,
       peers: isActive ? torrent.numPeers : 0,
+      seeders: health.seeders,
+      leechers: health.leechers,
+      availability: isComplete ? 100 : health.availability,
       downloaded,
       total,
       wireCount: isActive ? (torrent.wires || []).length : 0,

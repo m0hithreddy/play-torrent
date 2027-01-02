@@ -9,6 +9,8 @@ A lightweight native **GTK 4** desktop app for streaming and downloading torrent
 - **Metadata caching** — immutable `.torrent` metadata is cached in `~/.cache/play-torrent/.meta/` by infohash for instant repeat loads.
 - **FIFO sequential download queue** — queue multiple files (`Download`), promote/demote/remove/clear them in the **`Queue (N)`** panel, with active playback always getting full bandwidth priority.
 - **Real-time piece-map progress bar** — shows downloaded, partial, missing, and seek/stream positions (`ⓘ` colored legend popover).
+- **Live per-file swarm health** — tracks Seeders, Leechers, and combined availability (`% avail`) for the **selected file only** (not just the whole torrent), with per-peer `S`/`L` completion tags in the Peers table.
+- **Built-in `Trackers` manager** — toggle **`ngosang/trackerslist (best)`** (auto-refreshes every 24h via an exact in-app timer while open, no cron/daemon) with read-only preview and add/remove custom trackers.
 - **Auto sidecar subtitles** — detects `.srt` / `.vtt` / `.ass` / `.sub` files (English default, multi-language supported), offers a manual **Launch without subtitles** button on slow fetches, and hot-injects late subtitles live (mpv IPC / VLC HTTP).
 - **Top-level `Cache` manager** — live tab size (`Cache (2.4 GB)`), grouped by torrent name with nested folder tree, accurate partial % from allocated disk blocks, direct local play (`▶` or double-click), per-file delete, per-torrent full wipe (including `.meta`), and `Clear All`.
 - **Responsive light UI** — compact 1-column stack normally, auto-expanding Log/Peers when maximized, 50/50 split (`Files` | `Queue` + `Log` + `Peers`) on wide screens.

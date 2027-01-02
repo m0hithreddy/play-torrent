@@ -879,9 +879,10 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
         self.up_pill.set_xalign(0.5)
         self.up_pill.add_css_class("stat-pill")
         self.peers_pill = Gtk.Label(label="0 peers")
-        self.peers_pill.set_width_chars(9)
+        self.peers_pill.set_width_chars(15)
         self.peers_pill.set_xalign(0.5)
         self.peers_pill.add_css_class("stat-pill")
+        self.peers_pill.set_tooltip_text("Connected peers for selected file (Seeders / Leechers)")
         self.size_pill = Gtk.Label(label="0%")
         self.size_pill.set_width_chars(24)
         self.size_pill.set_xalign(0.5)
@@ -2387,16 +2388,27 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self.down_pill.set_text(f"↓ {fmt_bytes(evt.get('down', 0))}/s")
             self.up_pill.set_text(f"↑ {fmt_bytes(evt.get('up', 0))}/s")
             peers = int(evt.get("peers", 0))
-            self.peers_pill.set_text(f"{peers} peer" if peers == 1 else f"{peers} peers")
+            seeders = int(evt.get("seeders", 0))
+            leechers = int(evt.get("leechers", 0))
+            avail = float(evt.get("availability", 0.0))
+            if peers > 0:
+                self.peers_pill.set_text(f"{peers} ({seeders}S/{leechers}L)")
+            else:
+                self.peers_pill.set_text("0 peers")
             pct = prog * 100
             downloaded = fmt_bytes(evt.get("downloaded", 0))
             total = fmt_bytes(evt.get("total", 0))
             self.size_pill.set_text(f"{downloaded} / {total} ({pct:.1f}%)")
             peer_list = evt.get("peerList") or []
-            self.peers_expander.set_label(f"Peers ({peers})")
+            if peers > 0:
+                self.peers_expander.set_label(
+                    f"Peers ({peers}) · {seeders}S / {leechers}L · {avail:.0f}% avail"
+                )
+            else:
+                self.peers_expander.set_label("Peers (0)")
             if self.peers_expander.get_expanded():
                 lines = [
-                    f"{p['type']:<8} {p['addr']:<22} {fmt_bytes(p['downloaded']):>9}  ↓{fmt_bytes(p['down']):>9}/s  ↑{fmt_bytes(p['up']):>9}/s"
+                    f"{p.get('role', 'L')} {p.get('peerPct', 0):>3}%  {p['type']:<11} {p['addr']:<22} {fmt_bytes(p['downloaded']):>9}  ↓{fmt_bytes(p['down']):>9}/s  ↑{fmt_bytes(p['up']):>9}/s"
                     for p in peer_list
                 ]
                 self.peers_buffer.set_text(
