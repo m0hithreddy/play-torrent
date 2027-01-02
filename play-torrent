@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from urllib.parse import unquote, urlparse
+from urllib.request import Request, urlopen
 
 import gi
 
@@ -24,6 +25,108 @@ CACHE_DIR = os.path.join(
     "play-torrent",
 )
 META_CACHE_DIR = os.path.join(CACHE_DIR, ".meta")
+CONFIG_DIR = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+    "play-torrent",
+)
+TRACKERS_CONFIG_PATH = os.path.join(CONFIG_DIR, "trackers.json")
+REFRESH_INTERVAL_SECS = 86400  # 24 hours
+VALID_TRACKER_SCHEMES = ("udp://", "http://", "https://", "ws://", "wss://")
+
+KNOWN_TRACKER_LISTS = {
+    "ngosang": {
+        "name": "ngosang/trackerslist (best)",
+        "url": "https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_best.txt",
+        "fallback_url": "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+        "default_enabled": True,
+        "fallback": [
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+        ],
+    },
+}
+
+
+def load_trackers_config() -> dict:
+    """Load tracker lists & custom trackers config, falling back to built-in defaults."""
+    cfg = {
+        "lists": {
+            key: {
+                "enabled": meta["default_enabled"],
+                "last_refreshed": 0.0,
+                "trackers": list(meta["fallback"]),
+            }
+            for key, meta in KNOWN_TRACKER_LISTS.items()
+        },
+        "custom": [],
+    }
+    try:
+        if os.path.isfile(TRACKERS_CONFIG_PATH):
+            with open(TRACKERS_CONFIG_PATH, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                raw_lists = raw.get("lists") or {}
+                for key, meta in KNOWN_TRACKER_LISTS.items():
+                    entry = raw_lists.get(key)
+                    if isinstance(entry, dict):
+                        tr = [
+                            t.strip()
+                            for t in (entry.get("trackers") or [])
+                            if isinstance(t, str) and t.strip().startswith(VALID_TRACKER_SCHEMES)
+                        ]
+                        cfg["lists"][key] = {
+                            "enabled": bool(entry.get("enabled", meta["default_enabled"])),
+                            "last_refreshed": float(entry.get("last_refreshed", 0.0) or 0.0),
+                            "trackers": tr if tr else list(meta["fallback"]),
+                        }
+                custom = []
+                seen = set()
+                for t in raw.get("custom") or []:
+                    if isinstance(t, str):
+                        s = t.strip()
+                        if s.startswith(VALID_TRACKER_SCHEMES) and s not in seen:
+                            seen.add(s)
+                            custom.append(s)
+                cfg["custom"] = custom
+    except Exception:
+        pass
+    return cfg
+
+
+def save_trackers_config(cfg: dict):
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        tmp_path = TRACKERS_CONFIG_PATH + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2)
+        os.replace(tmp_path, TRACKERS_CONFIG_PATH)
+    except Exception:
+        pass
+
+
+def fetch_remote_tracker_list(key: str):
+    """Fetch a known public tracker list (jsDelivr CDN, then GitHub raw fallback)."""
+    meta = KNOWN_TRACKER_LISTS.get(key)
+    if not meta:
+        return None
+    for url in (meta["url"], meta["fallback_url"]):
+        try:
+            req = Request(url, headers={"User-Agent": "play-torrent/1.0"})
+            with urlopen(req, timeout=8) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+            parsed = []
+            seen = set()
+            for line in body.splitlines():
+                s = line.strip()
+                if s and s.startswith(VALID_TRACKER_SCHEMES) and s not in seen:
+                    seen.add(s)
+                    parsed.append(s)
+            if parsed:
+                return parsed
+        except Exception:
+            continue
+    return None
 
 
 def _bdecode_next(data: bytes, idx: int):
@@ -594,8 +697,16 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
         cache_page = self._build_cache_page()
         self._cache_stack_page = self.main_stack.add_titled(cache_page, "cache", "Cache")
+
+        trackers_page = self._build_trackers_page()
+        self.main_stack.add_titled(trackers_page, "trackers", "Trackers")
+
         self.main_stack.connect("notify::visible-child-name", self._on_tab_changed)
         GLib.idle_add(self._update_cache_tab_label)
+        # Kick off initial tracker refresh check and schedule exact 24h one-shot timer
+        self._refresh_timer_id = None
+        self._trackers_refreshing = set()
+        GLib.idle_add(self._check_and_schedule_tracker_refresh)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         root.set_margin_top(10)
@@ -1025,6 +1136,293 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._log_scroll.set_size_request(-1, 100)
             self._peers_scroll.set_size_request(-1, 110)
             self._outer_scroll.set_max_content_height(720)
+
+    def _build_trackers_page(self):
+        self._trackers_cfg = load_trackers_config()
+        # Ensure config file exists on disk so the worker always reads a consistent state
+        if not os.path.isfile(TRACKERS_CONFIG_PATH):
+            save_trackers_config(self._trackers_cfg)
+
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(12)
+        page.set_margin_bottom(12)
+        page.set_margin_start(16)
+        page.set_margin_end(16)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_end(4)
+
+        # Known public tracker lists section
+        known_hdr = Gtk.Label(label="Known Tracker Lists (auto-refresh daily while app is open)", xalign=0)
+        known_hdr.add_css_class("section-label")
+        body.append(known_hdr)
+
+        self._tracker_list_ui = {}
+        for key, meta in KNOWN_TRACKER_LISTS.items():
+            entry = self._trackers_cfg["lists"][key]
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            card.add_css_class("cache-card")
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            switch = Gtk.Switch()
+            switch.set_active(bool(entry["enabled"]))
+            switch.set_valign(Gtk.Align.CENTER)
+            switch.connect("state-set", self._on_tracker_list_toggled, key)
+
+            name_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            name_box.set_hexpand(True)
+            title = Gtk.Label(label=meta["name"], xalign=0)
+            title.add_css_class("cache-group-title")
+            status_lbl = Gtk.Label(label=self._format_tracker_meta(entry), xalign=0)
+            status_lbl.add_css_class("drop-subtitle")
+            name_box.append(title)
+            name_box.append(status_lbl)
+
+            count_lbl = Gtk.Label(label=f"{len(entry['trackers'])} trackers")
+            count_lbl.add_css_class("cache-badge-other")
+
+            refresh_btn = Gtk.Button(label="Refresh")
+            refresh_btn.add_css_class("cache-load-btn")
+            refresh_btn.connect("clicked", lambda _b, k=key: self._refresh_tracker_list_async(k, force=True))
+
+            top.append(switch)
+            top.append(name_box)
+            top.append(count_lbl)
+            top.append(refresh_btn)
+            card.append(top)
+
+            # Read-only preview of trackers included by this list
+            preview_exp = Gtk.Expander(label="View trackers (read-only)")
+            preview_exp.set_expanded(False)
+            preview_scroll = Gtk.ScrolledWindow()
+            preview_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            preview_scroll.set_propagate_natural_height(True)
+            preview_scroll.set_max_content_height(180)
+            preview_scroll.set_margin_top(4)
+            preview_scroll.add_css_class("log-scroll")
+
+            preview_tv = Gtk.TextView()
+            preview_tv.set_editable(False)
+            preview_tv.set_cursor_visible(False)
+            preview_tv.set_wrap_mode(Gtk.WrapMode.NONE)
+            preview_tv.set_left_margin(10)
+            preview_tv.set_right_margin(10)
+            preview_tv.set_top_margin(6)
+            preview_tv.set_bottom_margin(6)
+            preview_tv.add_css_class("log-view")
+            preview_buf = preview_tv.get_buffer()
+            preview_buf.set_text("\n".join(entry["trackers"]))
+
+            preview_scroll.set_child(preview_tv)
+            preview_exp.set_child(preview_scroll)
+            card.append(preview_exp)
+
+            self._tracker_list_ui[key] = {
+                "status_lbl": status_lbl,
+                "count_lbl": count_lbl,
+                "refresh_btn": refresh_btn,
+                "preview_buf": preview_buf,
+            }
+            body.append(card)
+
+        # Custom / manual trackers section
+        custom_hdr = Gtk.Label(label="Custom Trackers", xalign=0)
+        custom_hdr.add_css_class("section-label")
+        custom_hdr.set_margin_top(6)
+        body.append(custom_hdr)
+
+        custom_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        custom_card.add_css_class("cache-card")
+
+        add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._custom_tracker_entry = Gtk.Entry()
+        self._custom_tracker_entry.set_placeholder_text("udp://tracker.example.com:1337/announce")
+        self._custom_tracker_entry.set_hexpand(True)
+        self._custom_tracker_entry.connect("activate", self._on_add_custom_tracker)
+
+        add_btn = Gtk.Button(label="Add")
+        add_btn.add_css_class("cache-load-btn")
+        add_btn.connect("clicked", self._on_add_custom_tracker)
+        add_row.append(self._custom_tracker_entry)
+        add_row.append(add_btn)
+        custom_card.append(add_row)
+
+        self._custom_tracker_msg = Gtk.Label(label="", xalign=0)
+        self._custom_tracker_msg.add_css_class("drop-subtitle")
+        self._custom_tracker_msg.set_visible(False)
+        custom_card.append(self._custom_tracker_msg)
+
+        self._custom_trackers_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        custom_card.append(self._custom_trackers_box)
+        self._rebuild_custom_trackers_ui()
+
+        body.append(custom_card)
+
+        wss_note = Gtk.Label(
+            label="Note: Core WebTorrent WSS trackers (openwebtorrent.com, webtorrent.dev) are always active.",
+            xalign=0,
+            wrap=True,
+        )
+        wss_note.add_css_class("drop-subtitle")
+        body.append(wss_note)
+
+        scroll.set_child(body)
+        page.append(scroll)
+        return page
+
+    def _format_tracker_meta(self, entry: dict) -> str:
+        ts = float(entry.get("last_refreshed", 0.0) or 0.0)
+        if not entry.get("enabled"):
+            return "Disabled" + (f" · Last refreshed: {time.strftime('%Y-%m-%d %H:%M', time.localtime(ts))}" if ts > 0 else "")
+        if ts <= 0:
+            return "Using built-in fallback · Not yet refreshed online"
+        return f"Last refreshed: {time.strftime('%Y-%m-%d %H:%M', time.localtime(ts))}"
+
+    def _on_tracker_list_toggled(self, _switch, state: bool, key: str):
+        entry = self._trackers_cfg["lists"][key]
+        entry["enabled"] = bool(state)
+        save_trackers_config(self._trackers_cfg)
+        ui = self._tracker_list_ui[key]
+        ui["status_lbl"].set_text(self._format_tracker_meta(entry))
+        if state and (time.time() - float(entry.get("last_refreshed", 0.0))) >= REFRESH_INTERVAL_SECS:
+            self._refresh_tracker_list_async(key)
+        self._schedule_next_tracker_refresh()
+        return False
+
+    def _check_and_schedule_tracker_refresh(self):
+        now = time.time()
+        for key, entry in self._trackers_cfg["lists"].items():
+            if entry.get("enabled"):
+                age = now - float(entry.get("last_refreshed", 0.0) or 0.0)
+                if age >= REFRESH_INTERVAL_SECS:
+                    self._refresh_tracker_list_async(key)
+        self._schedule_next_tracker_refresh()
+        return False
+
+    def _schedule_next_tracker_refresh(self):
+        if self._refresh_timer_id is not None:
+            try:
+                GLib.source_remove(self._refresh_timer_id)
+            except Exception:
+                pass
+            self._refresh_timer_id = None
+
+        now = time.time()
+        next_delay = None
+        for entry in self._trackers_cfg["lists"].values():
+            if not entry.get("enabled"):
+                continue
+            ts = float(entry.get("last_refreshed", 0.0) or 0.0)
+            remaining = REFRESH_INTERVAL_SECS - (now - ts)
+            if remaining <= 0:
+                continue
+            if next_delay is None or remaining < next_delay:
+                next_delay = remaining
+
+        if next_delay is not None:
+            secs = max(1, int(next_delay))
+            self._refresh_timer_id = GLib.timeout_add_seconds(secs, self._on_daily_refresh_timer)
+
+    def _on_daily_refresh_timer(self):
+        self._refresh_timer_id = None
+        self._check_and_schedule_tracker_refresh()
+        return False
+
+    def _refresh_tracker_list_async(self, key: str, force: bool = False):
+        if key in self._trackers_refreshing:
+            return
+        entry = self._trackers_cfg["lists"][key]
+        if not force and not entry.get("enabled"):
+            return
+        self._trackers_refreshing.add(key)
+        ui = self._tracker_list_ui[key]
+        ui["refresh_btn"].set_sensitive(False)
+        ui["status_lbl"].set_text("Refreshing…")
+
+        def worker():
+            fetched = fetch_remote_tracker_list(key)
+            GLib.idle_add(self._on_tracker_list_refreshed, key, fetched)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_tracker_list_refreshed(self, key: str, fetched):
+        self._trackers_refreshing.discard(key)
+        ui = self._tracker_list_ui[key]
+        ui["refresh_btn"].set_sensitive(True)
+        entry = self._trackers_cfg["lists"][key]
+
+        if fetched:
+            entry["trackers"] = fetched
+            entry["last_refreshed"] = time.time()
+            save_trackers_config(self._trackers_cfg)
+            ui["count_lbl"].set_text(f"{len(fetched)} trackers")
+            ui["preview_buf"].set_text("\n".join(fetched))
+            ui["status_lbl"].set_text(self._format_tracker_meta(entry))
+        else:
+            ui["status_lbl"].set_text(self._format_tracker_meta(entry) + " (refresh failed)")
+
+        self._schedule_next_tracker_refresh()
+        return False
+
+    def _rebuild_custom_trackers_ui(self):
+        child = self._custom_trackers_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._custom_trackers_box.remove(child)
+            child = nxt
+
+        custom = self._trackers_cfg.get("custom") or []
+        if not custom:
+            empty = Gtk.Label(label="No custom trackers added yet.", xalign=0)
+            empty.add_css_class("drop-subtitle")
+            self._custom_trackers_box.append(empty)
+            return
+
+        for url in custom:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("queue-row")
+            lbl = Gtk.Label(label=url, xalign=0)
+            lbl.add_css_class("queue-name")
+            lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            lbl.set_tooltip_text(url)
+            lbl.set_hexpand(True)
+
+            rm = Gtk.Button(label="✕")
+            rm.add_css_class("queue-icon-btn")
+            rm.add_css_class("queue-rm-btn")
+            rm.set_tooltip_text("Remove tracker")
+            rm.connect("clicked", lambda _b, u=url: self._remove_custom_tracker(u))
+
+            row.append(lbl)
+            row.append(rm)
+            self._custom_trackers_box.append(row)
+
+    def _on_add_custom_tracker(self, *_args):
+        raw = self._custom_tracker_entry.get_text().strip()
+        if not raw:
+            return
+        if not raw.startswith(VALID_TRACKER_SCHEMES):
+            self._custom_tracker_msg.set_text("Tracker must start with udp://, http://, https://, ws://, or wss://")
+            self._custom_tracker_msg.set_visible(True)
+            return
+        if raw in self._trackers_cfg["custom"]:
+            self._custom_tracker_msg.set_text("Tracker already added.")
+            self._custom_tracker_msg.set_visible(True)
+            return
+        self._custom_tracker_msg.set_visible(False)
+        self._trackers_cfg["custom"].append(raw)
+        save_trackers_config(self._trackers_cfg)
+        self._custom_tracker_entry.set_text("")
+        self._rebuild_custom_trackers_ui()
+
+    def _remove_custom_tracker(self, url: str):
+        self._trackers_cfg["custom"] = [u for u in self._trackers_cfg["custom"] if u != url]
+        save_trackers_config(self._trackers_cfg)
+        self._rebuild_custom_trackers_ui()
 
     def _build_cache_page(self):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1917,7 +2315,11 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
 
     def _handle_event(self, evt: dict):
         kind = evt.get("event")
-        if kind == "status":
+        if kind == "log":
+            msg = evt.get("message", "")
+            if msg:
+                self._append_log(msg)
+        elif kind == "status":
             msg = evt.get("message", "Working…")
             self._set_status(msg, "status-active")
             self._append_log(msg)

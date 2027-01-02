@@ -71,6 +71,56 @@ const CACHE_DIR = path.join(
 );
 const META_CACHE_DIR = path.join(CACHE_DIR, ".meta");
 
+const CONFIG_DIR = path.join(
+  process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+  "play-torrent"
+);
+const TRACKERS_CONFIG_PATH = path.join(CONFIG_DIR, "trackers.json");
+
+// Always-on WebTorrent WSS trackers (kept hardcoded so users can't remove them by mistake)
+const ALWAYS_ON_WSS_TRACKERS = [
+  "wss://tracker.openwebtorrent.com",
+  "wss://tracker.webtorrent.dev",
+];
+
+// Minimal built-in fallback if trackers.json does not exist yet
+const DEFAULT_FALLBACK_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+];
+
+function loadConfiguredTrackers() {
+  const out = [];
+  let loadedFromFile = false;
+  try {
+    if (fs.existsSync(TRACKERS_CONFIG_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(TRACKERS_CONFIG_PATH, "utf8"));
+      if (raw && typeof raw === "object") {
+        loadedFromFile = true;
+        const lists = raw.lists || {};
+        for (const entry of Object.values(lists)) {
+          if (entry && entry.enabled && Array.isArray(entry.trackers)) {
+            for (const tr of entry.trackers) {
+              if (typeof tr === "string" && tr.trim()) out.push(tr.trim());
+            }
+          }
+        }
+        if (Array.isArray(raw.custom)) {
+          for (const tr of raw.custom) {
+            if (typeof tr === "string" && tr.trim()) out.push(tr.trim());
+          }
+        }
+      }
+    }
+  } catch {}
+  if (!loadedFromFile) {
+    out.push(...DEFAULT_FALLBACK_TRACKERS);
+  }
+  out.push(...ALWAYS_ON_WSS_TRACKERS);
+  return [...new Set(out)];
+}
+
 function extractInfoHashAndTrackers(rawTarget) {
   const s = (rawTarget || "").trim();
   const trackers = [];
@@ -934,16 +984,18 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 fs.mkdirSync(META_CACHE_DIR, { recursive: true });
 
 let addSource = target;
-const addOpts = { path: CACHE_DIR };
 const { infoHash: hintHash, trackers: magnetTrackers } = extractInfoHashAndTrackers(target);
+const configuredTrackers = loadConfiguredTrackers();
+const mergedTrackers = [...new Set([...magnetTrackers, ...configuredTrackers])];
+const addOpts = { path: CACHE_DIR, announce: mergedTrackers };
 let usedMetaCache = false;
+const seenTrackerWarnings = new Set();
 
 if (hintHash) {
   const metaPath = path.join(META_CACHE_DIR, `${hintHash}.torrent`);
   if (fs.existsSync(metaPath)) {
     try {
       addSource = fs.readFileSync(metaPath);
-      if (magnetTrackers.length > 0) addOpts.announce = magnetTrackers;
       usedMetaCache = true;
       emit({ event: "status", message: "Loaded metadata from cache." });
     } catch {}
@@ -954,9 +1006,28 @@ if (!usedMetaCache) {
   emit({ event: "status", message: "Fetching torrent metadata…" });
 }
 
+if (client.dht) {
+  client.dht.once("ready", () => {
+    emit({ event: "log", message: "DHT ready." });
+  });
+  client.dht.on("error", (err) => {
+    emit({ event: "log", message: `DHT warning: ${err?.message || String(err)}` });
+  });
+}
+
 client.add(addSource, addOpts, (torrent) => {
   activeTorrent = torrent;
   torrent.files.forEach((f) => f.deselect());
+  emit({
+    event: "log",
+    message: `Announcing to ${Array.isArray(torrent.announce) ? torrent.announce.length : mergedTrackers.length} trackers.`,
+  });
+  torrent.on("warning", (err) => {
+    const msg = (err?.message || String(err)).trim();
+    if (!msg || seenTrackerWarnings.has(msg) || seenTrackerWarnings.size >= 5) return;
+    seenTrackerWarnings.add(msg);
+    emit({ event: "log", message: `Tracker/peer warning: ${msg.slice(0, 120)}` });
+  });
 
   // Persist immutable .torrent metadata for instant future loads
   if (!usedMetaCache && torrent.infoHash && torrent.torrentFile) {
