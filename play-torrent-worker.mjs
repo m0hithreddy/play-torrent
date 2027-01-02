@@ -184,6 +184,7 @@ let activeDownloadIndex = null;
 let downloadQueue = []; // FIFO array of file indices
 let completedIndices = new Set();
 let interactedIndices = new Set();
+let bodySelectedIndices = new Set();
 let candidateIndices = [];
 let pausedByUser = false;
 
@@ -480,32 +481,66 @@ function emitQueueState(torrent) {
   });
 }
 
+function getEdgeRanges(torrent, file) {
+  if (!torrent || !file || !torrent.pieceLength || !file.length) return null;
+  const pieceLen = torrent.pieceLength;
+  const startPiece = Math.floor((file.offset || 0) / pieceLen);
+  const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / pieceLen);
+  const totalPieces = endPiece - startPiece + 1;
+  const headCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.03)));
+  const tailCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.01)));
+  const headEnd = Math.min(endPiece, startPiece + headCount - 1);
+  const tailStart = Math.max(startPiece, endPiece - tailCount + 1);
+  // If edges meet or overlap (tiny file), just select the whole file directly
+  if (headEnd + 1 >= tailStart) {
+    return { single: true, startPiece, endPiece };
+  }
+  return { single: false, startPiece, headEnd, tailStart, endPiece };
+}
+
+function areEdgesComplete(torrent, file) {
+  const ranges = getEdgeRanges(torrent, file);
+  if (!ranges || ranges.single) return true;
+  const bf = torrent.bitfield;
+  if (!bf || typeof bf.get !== "function") return false;
+  for (let p = ranges.startPiece; p <= ranges.headEnd; p++) {
+    if (!bf.get(p)) return false;
+  }
+  for (let p = ranges.tailStart; p <= ranges.endPiece; p++) {
+    if (!bf.get(p)) return false;
+  }
+  return true;
+}
+
 function selectOnlyFileAndSubs(torrent, file) {
   const matchedSubs = subtitle ? [] : findMatchingSubtitles(torrent, file).slice(0, 8);
-  const selectedSet = new Set([file, ...matchedSubs]);
-  // Deselect all other files FIRST so adjacent files' deselect() never cancels
-  // a shared boundary piece belonging to our selected file!
+  const fileIndex = torrent.files.indexOf(file);
+  // Deselect all files FIRST (including video) so no old/adjacent interval interferes
   torrent.files.forEach((f) => {
-    if (!selectedSet.has(f)) f.deselect();
+    if (!matchedSubs.includes(f)) f.deselect();
   });
-  torrent.files.forEach((f) => {
-    if (selectedSet.has(f)) f.select();
-  });
-  if (torrent.pieceLength && file.length > 0 && typeof torrent.select === "function") {
-    const startPiece = Math.floor((file.offset || 0) / torrent.pieceLength);
-    const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / torrent.pieceLength);
-    const totalPieces = endPiece - startPiece + 1;
-    const headCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.03)));
-    const tailCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.01)));
-    const headEnd = Math.min(endPiece, startPiece + headCount - 1);
-    const tailStart = Math.max(startPiece, endPiece - tailCount + 1);
+  matchedSubs.forEach((sf) => sf.select());
+
+  const ranges = getEdgeRanges(torrent, file);
+  if (!ranges || ranges.single || areEdgesComplete(torrent, file)) {
+    // Tiny file or edges already done: select entire video (rarest-first)
+    file.select();
+    if (ranges) {
+      try {
+        torrent.select(ranges.startPiece, ranges.endPiece, 1);
+      } catch {}
+    }
+    if (fileIndex >= 0) bodySelectedIndices.add(fileIndex);
+  } else {
+    // Stage 1: ONLY select disjoint head (3%) and tail (1%) so WebTorrent's
+    // Selections.concatenate() cannot merge them into a single sequential range.
+    if (fileIndex >= 0) bodySelectedIndices.delete(fileIndex);
     try {
-      // Body fills in rarest-first at priority 1; head (3%) and tail (1%) get priority 2
-      // so every download becomes play-ready quickly (header + MP4 moov index).
-      torrent.select(startPiece, endPiece, 1);
-      torrent.select(startPiece, headEnd, 2);
-      torrent.select(tailStart, endPiece, 2);
-    } catch {}
+      torrent.select(ranges.startPiece, ranges.headEnd, 2);
+      torrent.select(ranges.tailStart, ranges.endPiece, 2);
+    } catch {
+      file.select();
+    }
   }
   return matchedSubs;
 }
@@ -519,6 +554,27 @@ function reconcileScheduler(torrent, allowBackgroundSubFetch = true) {
     if (f && isFileComplete(f, torrent) && !completedIndices.has(idx)) {
       completedIndices.add(idx);
       emit({ event: "done", name: f.name, index: idx });
+    }
+  }
+
+  // Stage 2: Once head (3%) + tail (1%) are complete, expand active download to full body
+  if (
+    !pausedByUser &&
+    activeDownloadIndex !== null &&
+    !completedIndices.has(activeDownloadIndex) &&
+    !bodySelectedIndices.has(activeDownloadIndex)
+  ) {
+    const af = torrent.files[activeDownloadIndex];
+    if (af && areEdgesComplete(torrent, af)) {
+      bodySelectedIndices.add(activeDownloadIndex);
+      af.select();
+      const ranges = getEdgeRanges(torrent, af);
+      if (ranges) {
+        try {
+          torrent.select(ranges.startPiece, ranges.endPiece, 1);
+        } catch {}
+      }
+      emit({ event: "log", message: `Edges ready (head 3% + tail 1%) — fetching body: ${af.name}` });
     }
   }
 

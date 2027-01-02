@@ -8,6 +8,7 @@ A lightweight native **GTK 4** desktop app for streaming and downloading torrent
 - **Unified `Load` flow** — drag-and-drop a `.torrent` file, paste a `magnet:` link, or open links straight from your browser. Every torrent fetches metadata, pauses the swarm immediately, and shows its full directory tree before downloading a single byte.
 - **Metadata caching** — immutable `.torrent` metadata is cached in `~/.cache/play-torrent/.meta/` by infohash for instant repeat loads.
 - **FIFO sequential download queue** — queue multiple files (`Download`), promote/demote/remove/clear them in the **`Queue (N)`** panel, with active playback always getting full bandwidth priority.
+- **Play-ready edge-first downloads** — downloads the **first 3%** and **last 1%** of each file first (disjoint Stage 1 selection so opening frames and MP4 `moov` index land up front), then automatically expands to fetch the remaining body in Stage 2.
 - **Real-time piece-map progress bar** — shows downloaded, partial, missing, and seek/stream positions (`ⓘ` colored legend popover).
 - **Live per-file swarm health** — tracks Seeders, Leechers, and combined availability (`% avail`) for the **selected file only** (not just the whole torrent), with per-peer `S`/`L` completion tags in the Peers table.
 - **Built-in `Trackers` manager** — toggle **`ngosang/trackerslist (best)`** (auto-refreshes every 24h via an exact in-app timer while open, no cron/daemon) with read-only preview and add/remove custom trackers.
