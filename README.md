@@ -29,6 +29,9 @@ A lightweight native **GTK 4** desktop app for streaming and downloading torrent
 ### Top-level Cache manager
 ![Cache manager with accordions, progress bars, and direct local playback](docs/screenshots/04-cache-manager.png)
 
+### Trackers manager
+![Trackers tab with ngosang daily auto-refresh and custom trackers](docs/screenshots/05-trackers-manager.png)
+
 ## Requirements
 - Linux with **Python 3** (stdlib only) and **GTK 4** (`python3-gi`, `gir1.2-gtk-4.0`)
 - **Node.js ≥ 18** + **`webtorrent`** (or `webtorrent-cli`) installed globally (resolved dynamically from `PATH`, `npm root -g`, or `~/.nvm`)
