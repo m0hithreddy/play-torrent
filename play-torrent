@@ -2364,6 +2364,8 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._append_log("Stopped playback & paused swarm (queue preserved).")
         elif kind == "downloading":
             self.launch_no_sub_btn.set_visible(False)
+            self._progress_done = False
+            self.progress_bar.queue_draw()
             fname = evt.get("file", "")
             sub_count = int(evt.get("subCount", 0))
             sub_note = f" + {sub_count} sub" if sub_count == 1 else (f" + {sub_count} subs" if sub_count > 1 else "")
@@ -2371,6 +2373,8 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             self._append_log(f"Downloading to cache: {fname}{sub_note}")
         elif kind == "playing":
             self.launch_no_sub_btn.set_visible(False)
+            self._progress_done = bool(evt.get("fromLocal"))
+            self.progress_bar.queue_draw()
             player = evt.get("player", "vlc").upper()
             fname = evt.get("file", "")
             self._set_status(f"Playing in {player}: {fname}", "status-active")
@@ -2382,8 +2386,7 @@ class PlayTorrentWindow(Gtk.ApplicationWindow):
             if isinstance(pmap, list):
                 self._piece_map = pmap
             self._seek_pos = evt.get("seekPos")
-            if prog >= 1.0:
-                self._progress_done = True
+            self._progress_done = prog >= 1.0
             self.progress_bar.queue_draw()
             self.down_pill.set_text(f"↓ {fmt_bytes(evt.get('down', 0))}/s")
             self.up_pill.set_text(f"↑ {fmt_bytes(evt.get('up', 0))}/s")
