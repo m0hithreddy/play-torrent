@@ -494,8 +494,17 @@ function selectOnlyFileAndSubs(torrent, file) {
   if (torrent.pieceLength && file.length > 0 && typeof torrent.select === "function") {
     const startPiece = Math.floor((file.offset || 0) / torrent.pieceLength);
     const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / torrent.pieceLength);
+    const totalPieces = endPiece - startPiece + 1;
+    const headCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.03)));
+    const tailCount = Math.min(totalPieces, Math.max(2, Math.ceil(totalPieces * 0.01)));
+    const headEnd = Math.min(endPiece, startPiece + headCount - 1);
+    const tailStart = Math.max(startPiece, endPiece - tailCount + 1);
     try {
+      // Body fills in rarest-first at priority 1; head (3%) and tail (1%) get priority 2
+      // so every download becomes play-ready quickly (header + MP4 moov index).
       torrent.select(startPiece, endPiece, 1);
+      torrent.select(startPiece, headEnd, 2);
+      torrent.select(tailStart, endPiece, 2);
     } catch {}
   }
   return matchedSubs;
