@@ -326,10 +326,25 @@ function computePieceMap(torrent, file, buckets = 160) {
   return out;
 }
 
-function isFileComplete(file) {
+function allFilePiecesComplete(torrent, file) {
+  if (!torrent || !file || !torrent.bitfield || !torrent.pieceLength || !file.length) {
+    return false;
+  }
+  const bf = torrent.bitfield;
+  const pieceLen = torrent.pieceLength;
+  const startPiece = Math.floor((file.offset || 0) / pieceLen);
+  const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / pieceLen);
+  for (let p = startPiece; p <= endPiece; p++) {
+    if (!bf.get(p)) return false;
+  }
+  return true;
+}
+
+function isFileComplete(file, torrent = null) {
   if (!file) return false;
   if (file.length <= 0) return true;
-  return file.downloaded >= file.length || file.progress >= 1;
+  if (file.downloaded >= file.length || file.progress >= 1) return true;
+  return torrent ? allFilePiecesComplete(torrent, file) : false;
 }
 
 function findMatchingSubtitles(torrent, mainFile) {
@@ -468,20 +483,31 @@ function emitQueueState(torrent) {
 function selectOnlyFileAndSubs(torrent, file) {
   const matchedSubs = subtitle ? [] : findMatchingSubtitles(torrent, file).slice(0, 8);
   const selectedSet = new Set([file, ...matchedSubs]);
+  // Deselect all other files FIRST so adjacent files' deselect() never cancels
+  // a shared boundary piece belonging to our selected file!
+  torrent.files.forEach((f) => {
+    if (!selectedSet.has(f)) f.deselect();
+  });
   torrent.files.forEach((f) => {
     if (selectedSet.has(f)) f.select();
-    else f.deselect();
   });
+  if (torrent.pieceLength && file.length > 0 && typeof torrent.select === "function") {
+    const startPiece = Math.floor((file.offset || 0) / torrent.pieceLength);
+    const endPiece = Math.floor(((file.offset || 0) + Math.max(0, file.length - 1)) / torrent.pieceLength);
+    try {
+      torrent.select(startPiece, endPiece, 1);
+    } catch {}
+  }
   return matchedSubs;
 }
 
 function reconcileScheduler(torrent, allowBackgroundSubFetch = true) {
   if (!torrent) return;
 
-  // Refresh completed flags
+  // Refresh completed flags (using bitfield truth as fallback for shared boundary pieces)
   for (const idx of candidateIndices) {
     const f = torrent.files[idx];
-    if (f && isFileComplete(f) && !completedIndices.has(idx)) {
+    if (f && isFileComplete(f, torrent) && !completedIndices.has(idx)) {
       completedIndices.add(idx);
       emit({ event: "done", name: f.name, index: idx });
     }
